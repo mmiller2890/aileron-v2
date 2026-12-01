@@ -4,7 +4,7 @@ import Foundation
 public enum SpeechSegmentEvent: Sendable {
     case speechStarted(turnId: UInt64)
     case speechAudio(turnId: UInt64, samples: [Float])
-    case turnCompleted(turnId: UInt64, samples: [Float], durationSeconds: Double)
+    case turnCompleted(turnId: UInt64, samples: [Float], durationSeconds: Double, isHardSplit: Bool)
     case turnDiscarded(turnId: UInt64)
 }
 
@@ -128,7 +128,7 @@ public final class SpeechSegmenter {
             return [.turnDiscarded(turnId: turnId)]
         }
         let duration = Double(segment.count) / Double(Self.sampleRate)
-        return [.turnCompleted(turnId: turnId, samples: segment, durationSeconds: duration)]
+        return [.turnCompleted(turnId: turnId, samples: segment, durationSeconds: duration, isHardSplit: false)]
     }
 
     private func splitCurrentTurnAtQuietestHop() -> [SpeechSegmentEvent] {
@@ -166,7 +166,7 @@ public final class SpeechSegmenter {
         silenceSampleCount = 0
 
         var events: [SpeechSegmentEvent] = [
-            .turnCompleted(turnId: turnId, samples: head, durationSeconds: headDuration),
+            .turnCompleted(turnId: turnId, samples: head, durationSeconds: headDuration, isHardSplit: true),
             .speechStarted(turnId: newId)
         ]
         if !tail.isEmpty {

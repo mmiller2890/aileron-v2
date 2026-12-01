@@ -158,14 +158,15 @@ final class AileronCoreTests: XCTestCase {
         let endEvents = segmenter.process(samples16k: silenceChunk, neuralProbability: 0.02)
 
         XCTAssertFalse(segmenter.isInSpeech)
-        let completed = endEvents.compactMap { event -> (UInt64, [Float], Double)? in
-            if case .turnCompleted(let id, let samples, let duration) = event {
-                return (id, samples, duration)
+        let completed = endEvents.compactMap { event -> (UInt64, [Float], Double, Bool)? in
+            if case .turnCompleted(let id, let samples, let duration, let isHardSplit) = event {
+                return (id, samples, duration, isHardSplit)
             }
             return nil
         }
         XCTAssertEqual(completed.count, 1)
         XCTAssertGreaterThan(completed[0].2, 0.5)
+        XCTAssertFalse(completed[0].3)
     }
 
     func testSpeechSegmenterDiscardsTinyBursts() {
@@ -486,12 +487,12 @@ final class AileronCoreTests: XCTestCase {
 
         for _ in 0..<500 {
             for e in segmenter.process(samples16k: voiceFrame, neuralProbability: 0.90) {
-                if case .turnCompleted(_, _, let dur) = e { completed.append(dur) }
+                if case .turnCompleted(_, _, let dur, _) = e { completed.append(dur) }
             }
         }
         for _ in 0..<11 {
             for e in segmenter.process(samples16k: silentFrame, neuralProbability: 0.10) {
-                if case .turnCompleted(_, _, let dur) = e { completed.append(dur) }
+                if case .turnCompleted(_, _, let dur, _) = e { completed.append(dur) }
             }
         }
         XCTAssertTrue(completed.isEmpty)
@@ -499,12 +500,12 @@ final class AileronCoreTests: XCTestCase {
 
         for _ in 0..<150 {
             for e in segmenter.process(samples16k: voiceFrame, neuralProbability: 0.90) {
-                if case .turnCompleted(_, _, let dur) = e { completed.append(dur) }
+                if case .turnCompleted(_, _, let dur, _) = e { completed.append(dur) }
             }
         }
         for _ in 0..<28 {
             for e in segmenter.process(samples16k: silentFrame, neuralProbability: 0.05) {
-                if case .turnCompleted(_, _, let dur) = e { completed.append(dur) }
+                if case .turnCompleted(_, _, let dur, _) = e { completed.append(dur) }
             }
         }
         XCTAssertEqual(completed.count, 1)
@@ -839,5 +840,174 @@ final class AileronCoreTests: XCTestCase {
                 XCTAssertNil(AIClient.parseStreamLine(line, provider: provider))
             }
         }
+    }
+
+    func testQuestionGatePrecisionAndAutoAnswerThreshold() {
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Well what?"))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Right?"))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Where they're doing things to drive customers and sales."))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("When IT is going right you don't even think about us."))
+
+        XCTAssertTrue(QuestionGate.isLikelyQuestion("Where would you start troubleshooting DNS failover"))
+        XCTAssertTrue(QuestionGate.isLikelyQuestion("What tools do you use for endpoint management"))
+        XCTAssertTrue(QuestionGate.isLikelyQuestion("But any examples where you made a mistake and had to fix it and lessons learned on what you would do differently."))
+        XCTAssertTrue(QuestionGate.isLikelyQuestion("Feel free to walk through your home lab setup."))
+
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Wait, really?", confidence: 0.95))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("How do you troubleshoot slow Wi-Fi?", confidence: 0.62))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("How do you troubleshoot slow Wi-Fi?", confidence: 0.95))
+    }
+
+    @MainActor
+    func testHardSplitTurnCoalescingAndSingleAutoAnswer() async throws {
+        let hub = ControlledStreamHub()
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            aiStreamHandler: { _, _, _, _, messages in
+                let prompt = messages.last?.text ?? ""
+                return AsyncThrowingStream { continuation in
+                    Task {
+                        await hub.register(prompt: prompt, continuation: continuation)
+                    }
+                }
+            },
+            autoBootstrap: false
+        )
+
+        engine.commitTranscribedTurn(
+            text: "Taking ownership of situations, do you have any examples?",
+            confidence: 0.95,
+            duration: 24.0,
+            isHardSplit: true
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        let countAfterSplit = await hub.count()
+        XCTAssertEqual(countAfterSplit, 0)
+        XCTAssertEqual(engine.currentSession.turns.count, 1)
+
+        engine.commitTranscribedTurn(
+            text: "But any examples where you made a mistake and had to take ownership and lessons learned.",
+            confidence: 0.97,
+            duration: 11.0,
+            isHardSplit: false
+        )
+        for _ in 0..<40 where await hub.count() < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let finalCount = await hub.count()
+        XCTAssertEqual(finalCount, 1)
+        XCTAssertEqual(engine.currentSession.turns.count, 1)
+        XCTAssertEqual(engine.currentSession.turns[0].durationSeconds, 35.0, accuracy: 0.01)
+        XCTAssertTrue(engine.currentSession.turns[0].text.contains("Taking ownership"))
+        XCTAssertTrue(engine.currentSession.turns[0].text.contains("lessons learned"))
+
+        await hub.yield("Own the mistake quickly, restore service, and add guardrails.", at: 0)
+        await hub.finish(at: 0)
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(engine.currentSession.exchanges.count, 1)
+    }
+
+    func testPromptComposerPinsOpeningContextAcrossLongSession() {
+        var turns: [TranscriptTurn] = []
+        turns.append(TranscriptTurn(sequence: 1, text: "Hi, nice to meet you.", speaker: "Interviewer"))
+        turns.append(TranscriptTurn(sequence: 2, text: "Here in the US office the team is just the two of us.", speaker: "Interviewer"))
+        for i in 3...44 {
+            turns.append(TranscriptTurn(sequence: i, text: "Middle technical discussion turn number \(i).", speaker: i % 2 == 0 ? "You" : "Interviewer", source: i % 2 == 0 ? .microphone : .system))
+        }
+        turns.append(TranscriptTurn(sequence: 45, text: "Do you have any questions for me about the team?", speaker: "Interviewer", isQuestion: true))
+
+        let messages = PromptComposer.composeMessages(
+            userPrompt: "Do you have any questions for me about the team?",
+            forCapturedSpeech: true,
+            recentTurns: turns,
+            recentExchanges: [],
+            maxTurns: 18,
+            pinnedIntroTurns: 4
+        )
+        let contextText = messages.first?.text ?? ""
+        XCTAssertTrue(contextText.contains("just the two of us"))
+        XCTAssertTrue(contextText.contains("earlier middle turns omitted"))
+        XCTAssertTrue(contextText.contains("Middle technical discussion turn number 44"))
+        XCTAssertTrue(contextText.contains("Do you have any questions for me about the team?"))
+    }
+
+    @MainActor
+    func testMicContextTurnsNeverAutoAnswerAndGreetingDoesNotLockTitle() async throws {
+        let hub = ControlledStreamHub()
+        var settings = AppSettings()
+        settings.enableSpeakerLabels = false
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: settings,
+            aiStreamHandler: { _, _, _, _, messages in
+                let prompt = messages.last?.text ?? ""
+                return AsyncThrowingStream { continuation in
+                    Task {
+                        await hub.register(prompt: prompt, continuation: continuation)
+                    }
+                }
+            },
+            autoBootstrap: false
+        )
+
+        engine.commitTranscribedTurn(text: "Hi.", confidence: 0.85, duration: 1.0)
+        XCTAssertTrue(engine.currentSession.title.hasPrefix("Session "))
+
+        engine.commitTranscribedTurn(
+            text: "How did I configure my Linux home lab?",
+            confidence: 0.96,
+            duration: 4.0,
+            source: .microphone
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        let countAfterMic = await hub.count()
+        XCTAssertEqual(countAfterMic, 0)
+        XCTAssertEqual(engine.currentSession.turns.last?.speaker, "You")
+        XCTAssertEqual(engine.currentSession.turns.last?.isQuestion, false)
+
+        engine.commitTranscribedTurn(
+            text: "Walk me through how you troubleshoot slow office Wi-Fi.",
+            confidence: 0.96,
+            duration: 6.0,
+            source: .system
+        )
+        for _ in 0..<40 where await hub.count() < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let countAfterSystem = await hub.count()
+        XCTAssertEqual(countAfterSystem, 1)
+        XCTAssertEqual(engine.currentSession.turns.last?.speaker, "Interviewer")
+        XCTAssertTrue(engine.currentSession.title.contains("Walk me through"))
+
+        await hub.yield("Narrow scope first, then isolate client vs AP vs DNS.", at: 0)
+        await hub.finish(at: 0)
+    }
+
+    func testLegacyMaxTurnSecondsMigrationAndDeferredFTSCheckpoint() async throws {
+        let legacy = Data(#"{"vad":{"maxTurnSeconds":25,"silenceEndMs":900}}"#.utf8)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: legacy)
+        XCTAssertEqual(decoded.vad.maxTurnSeconds, 45.0)
+        XCTAssertEqual(decoded.vad.silenceEndMs, 900)
+        XCTAssertEqual(decoded.includeMicInContext, false)
+
+        let store = try DatabaseStore(path: ":memory:")
+        var session = SessionRecord(title: "Deferred FTS Test")
+        let t1 = TranscriptTurn(sequence: 1, text: "Explain Kerberos ticket-granting tickets.", speaker: "Interviewer", isQuestion: true)
+        session.turns.append(t1)
+        try await store.appendTurn(t1, in: session, refreshFTS: false)
+
+        let beforeRefresh = try await store.listSessions(searchQuery: "Kerberos")
+        XCTAssertTrue(beforeRefresh.isEmpty)
+
+        try await store.refreshSessionFTS(session)
+        try await store.checkpointWAL()
+        let afterRefresh = try await store.listSessions(searchQuery: "Kerberos")
+        XCTAssertEqual(afterRefresh.count, 1)
+        XCTAssertEqual(afterRefresh[0].id, session.id)
     }
 }

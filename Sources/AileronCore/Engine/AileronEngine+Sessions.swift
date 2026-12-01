@@ -7,6 +7,7 @@ extension AileronEngine {
         if hadContent {
             persistSessionNow()
         }
+        openHardSplitTurnId = nil
         currentSession = SessionRecord(
             title: Self.defaultSessionTitle(),
             profileId: settings.activeProfileId
@@ -132,12 +133,13 @@ extension AileronEngine {
         Task {
             guard let database else { return }
             do {
-                try await database.appendTurn(turn, in: snapshot)
+                try await database.appendTurn(turn, in: snapshot, refreshFTS: false)
                 await reloadSessionList()
             } catch {
                 bannerNotice = EngineNotice(level: .error, message: error.localizedDescription)
             }
         }
+        scheduleFTSRefresh()
     }
 
     internal func persistExchangeIncrementally(_ exchange: AIExchange) {
@@ -145,11 +147,36 @@ extension AileronEngine {
         Task {
             guard let database else { return }
             do {
-                try await database.upsertExchange(exchange, in: snapshot)
+                try await database.upsertExchange(exchange, in: snapshot, refreshFTS: false)
                 await reloadSessionList()
             } catch {
                 bannerNotice = EngineNotice(level: .error, message: error.localizedDescription)
             }
+        }
+        scheduleFTSRefresh()
+    }
+
+    internal func scheduleFTSRefresh() {
+        ftsRefreshTask?.cancel()
+        ftsRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, let database = self.database else { return }
+            let snapshot = self.currentSession
+            guard !snapshot.turns.isEmpty || !snapshot.exchanges.isEmpty || snapshot.summary != nil else { return }
+            try? await database.refreshSessionFTS(snapshot)
+            try? await database.checkpointWAL()
+        }
+    }
+
+    internal func flushFTSAndCheckpoint() {
+        ftsRefreshTask?.cancel()
+        ftsRefreshTask = nil
+        let snapshot = currentSession
+        guard !snapshot.turns.isEmpty || !snapshot.exchanges.isEmpty || snapshot.summary != nil else { return }
+        Task {
+            guard let database else { return }
+            try? await database.refreshSessionFTS(snapshot)
+            try? await database.checkpointWAL()
         }
     }
 
@@ -168,6 +195,8 @@ extension AileronEngine {
     }
 
     public func persistSessionNow() {
+        ftsRefreshTask?.cancel()
+        ftsRefreshTask = nil
         let snapshot = currentSession
         guard !snapshot.turns.isEmpty || !snapshot.exchanges.isEmpty || snapshot.summary != nil else { return }
         Task {

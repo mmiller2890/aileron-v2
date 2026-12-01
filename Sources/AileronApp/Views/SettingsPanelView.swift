@@ -236,8 +236,17 @@ public struct SettingsPanelView: View {
                 )
                 Divider().overlay(theme.borderSubtle).padding(.leading, 16)
                 toggleRow(
-                    title: "Speaker Labels",
-                    subtitle: "Distinguish speakers in the transcript",
+                    title: "Include My Mic in Transcript",
+                    subtitle: "Capture your own answers locally as \"You\" for full context (never auto-answered)",
+                    binding: Binding(
+                        get: { engine.settings.includeMicInContext },
+                        set: { engine.settings.includeMicInContext = $0; engine.saveSettings() }
+                    )
+                )
+                Divider().overlay(theme.borderSubtle).padding(.leading, 16)
+                toggleRow(
+                    title: "Speaker Labels (Panel Calls)",
+                    subtitle: "Separate multiple remote voices; keep off for 1-on-1 calls to hold one Interviewer label",
                     binding: Binding(
                         get: { engine.settings.enableSpeakerLabels },
                         set: { engine.settings.enableSpeakerLabels = $0; engine.saveSettings() }

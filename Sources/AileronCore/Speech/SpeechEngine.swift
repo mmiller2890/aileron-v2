@@ -74,6 +74,7 @@ public actor SpeechEngine {
     private static let liveTurnFlushSamples = 16_640
 
     private let vadSession = VadSession()
+    private let micVadSession = VadSession()
     private var asrManager: AsrManager?
     private var asrModels: AsrModels?
     private var streamingAsrManager: StreamingEouAsrManager?
@@ -131,6 +132,10 @@ public actor SpeechEngine {
 
     public nonisolated func initializeVad(threshold: Float = 0.5) async throws {
         try await vadSession.initialize()
+    }
+
+    public nonisolated func initializeMicVad() async throws {
+        try await micVadSession.initialize()
     }
 
     public func initializeLiveText(
@@ -242,6 +247,14 @@ public actor SpeechEngine {
 
     public nonisolated func resetVad() async {
         await vadSession.reset()
+    }
+
+    public nonisolated func micVadProbability(samples512: [Float]) async -> Float? {
+        await micVadSession.probability(samples512: samples512)
+    }
+
+    public nonisolated func resetMicVad() async {
+        await micVadSession.reset()
     }
 
     public func feedLiveText(samples16k: [Float]) async throws -> String {

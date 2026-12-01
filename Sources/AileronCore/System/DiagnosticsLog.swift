@@ -93,6 +93,8 @@ public final class DiagnosticsLog: @unchecked Sendable {
         lines.append("- Output Device Pref: \(settings.outputDeviceId)")
         lines.append("- Input Device Pref: \(settings.inputDeviceId)")
         lines.append("- Stealth Protection: \(settings.stealthScreenShareProtection)")
+        lines.append("- Include Mic Context: \(settings.includeMicInContext)")
+        lines.append("- Speaker Labels: \(settings.enableSpeakerLabels)")
         lines.append("")
         lines.append("Speech Engine:")
         lines.append("- ASR Phase: \(speechStatus.asrPhase.rawValue)")

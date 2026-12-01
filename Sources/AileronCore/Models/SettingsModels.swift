@@ -146,7 +146,7 @@ public struct VADSettings: Codable, Equatable, Sendable {
         sensitivity: Float = 0.55,
         silenceEndMs: Int = 750,
         minSpeechMs: Int = 260,
-        maxTurnSeconds: Double = 35.0,
+        maxTurnSeconds: Double = 45.0,
         noiseGateThreshold: Float = 0.0025
     ) {
         self.sensitivity = sensitivity
@@ -154,6 +154,17 @@ public struct VADSettings: Codable, Equatable, Sendable {
         self.minSpeechMs = minSpeechMs
         self.maxTurnSeconds = maxTurnSeconds
         self.noiseGateThreshold = noiseGateThreshold
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = VADSettings()
+        self.sensitivity = try container.decodeIfPresent(Float.self, forKey: .sensitivity) ?? defaults.sensitivity
+        self.silenceEndMs = try container.decodeIfPresent(Int.self, forKey: .silenceEndMs) ?? defaults.silenceEndMs
+        self.minSpeechMs = try container.decodeIfPresent(Int.self, forKey: .minSpeechMs) ?? defaults.minSpeechMs
+        let decodedMax = try container.decodeIfPresent(Double.self, forKey: .maxTurnSeconds) ?? defaults.maxTurnSeconds
+        self.maxTurnSeconds = decodedMax <= 25.0 ? defaults.maxTurnSeconds : decodedMax
+        self.noiseGateThreshold = try container.decodeIfPresent(Float.self, forKey: .noiseGateThreshold) ?? defaults.noiseGateThreshold
     }
 }
 
@@ -167,6 +178,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var filterBackchannels: Bool
     public var enableLiveText: Bool
     public var enableSpeakerLabels: Bool
+    public var includeMicInContext: Bool
     public var stealthScreenShareProtection: Bool
     public var hudOpacity: Double
     public var idleAutoStopMinutes: Int
@@ -186,7 +198,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoAnswerQuestions: Bool = true,
         filterBackchannels: Bool = true,
         enableLiveText: Bool = true,
-        enableSpeakerLabels: Bool = true,
+        enableSpeakerLabels: Bool = false,
+        includeMicInContext: Bool = false,
         stealthScreenShareProtection: Bool = true,
         hudOpacity: Double = 0.96,
         idleAutoStopMinutes: Int = 20,
@@ -204,6 +217,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.filterBackchannels = filterBackchannels
         self.enableLiveText = enableLiveText
         self.enableSpeakerLabels = enableSpeakerLabels
+        self.includeMicInContext = includeMicInContext
         self.stealthScreenShareProtection = stealthScreenShareProtection
         self.hudOpacity = hudOpacity
         self.idleAutoStopMinutes = idleAutoStopMinutes
@@ -225,6 +239,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.filterBackchannels = try container.decodeIfPresent(Bool.self, forKey: .filterBackchannels) ?? defaults.filterBackchannels
         self.enableLiveText = try container.decodeIfPresent(Bool.self, forKey: .enableLiveText) ?? defaults.enableLiveText
         self.enableSpeakerLabels = try container.decodeIfPresent(Bool.self, forKey: .enableSpeakerLabels) ?? defaults.enableSpeakerLabels
+        self.includeMicInContext = try container.decodeIfPresent(Bool.self, forKey: .includeMicInContext) ?? defaults.includeMicInContext
         self.stealthScreenShareProtection = try container.decodeIfPresent(Bool.self, forKey: .stealthScreenShareProtection) ?? defaults.stealthScreenShareProtection
         self.hudOpacity = try container.decodeIfPresent(Double.self, forKey: .hudOpacity) ?? defaults.hudOpacity
         self.idleAutoStopMinutes = try container.decodeIfPresent(Int.self, forKey: .idleAutoStopMinutes) ?? defaults.idleAutoStopMinutes

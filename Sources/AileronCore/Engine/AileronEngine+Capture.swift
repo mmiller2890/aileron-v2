@@ -119,6 +119,11 @@ extension AileronEngine {
         transcriptionContinuation = nil
         activeTap?.stop()
         activeTap = nil
+        if contextMicActive {
+            contextMicCapture.cancel()
+            contextMicActive = false
+        }
+        openHardSplitTurnId = nil
         telemetry.isCapturing = false
         telemetry.isSpeechActive = false
         telemetry.rmsLevel = 0
@@ -127,6 +132,7 @@ extension AileronEngine {
         livePartialSpeaker = nil
         liveTextBusy = false
         liveSpeakerBusy = false
+        flushFTSAndCheckpoint()
         if let reason {
             bannerNotice = reason
         }
@@ -155,10 +161,22 @@ extension AileronEngine {
         telemetry.sampleRate = tap.currentSampleRate
         telemetry.droppedSamples = 0
         telemetry.lastAudibleAt = Date()
+        openHardSplitTurnId = nil
 
         await speechEngine.resetVad()
         await speechEngine.resetLiveText()
         await speechEngine.resetLiveSpeakers()
+
+        var micVadReady = false
+        var micContextFailedNoticeShown = false
+        let micContextPreprocessor = AudioPreprocessor(noiseGateThreshold: settings.vad.noiseGateThreshold)
+        let micContextSegmenter = SpeechSegmenter(settings: settings.vad)
+        var micRawScratch: [Float] = []
+        var micVadBuffer: [Float] = []
+        var micVadCursor = 0
+        var micTurnOverlapFrames = 0
+        var micTurnTotalVoiceFrames = 0
+        var micTurnPeakRms: Float = 0
 
         let (turnStream, turnContinuation) = AsyncStream.makeStream(of: CompletedTurnJob.self)
         transcriptionContinuation = turnContinuation
@@ -186,6 +204,57 @@ extension AileronEngine {
 
             segmenter.settings = settings.vad
             preprocessor.noiseGateThreshold = settings.vad.noiseGateThreshold
+            micContextSegmenter.settings = settings.vad
+            micContextPreprocessor.noiseGateThreshold = settings.vad.noiseGateThreshold
+
+            let wantContextMic = settings.includeMicInContext && !isRecordingMic
+            if wantContextMic && !contextMicActive && !micContextFailedNoticeShown {
+                if !micVadReady {
+                    micVadReady = (try? await speechEngine.initializeMicVad()) != nil
+                    await speechEngine.resetMicVad()
+                }
+                let preferredMic = settings.inputDeviceId == "default" ? nil : settings.inputDeviceId
+                do {
+                    try await contextMicCapture.start(preferredInputUID: preferredMic)
+                    permissions.microphone = .granted
+                    contextMicActive = true
+                    micContextPreprocessor.reset()
+                    micContextSegmenter.reset()
+                    micVadBuffer.removeAll(keepingCapacity: true)
+                    micVadCursor = 0
+                    micTurnOverlapFrames = 0
+                    micTurnTotalVoiceFrames = 0
+                    micTurnPeakRms = 0
+                    DiagnosticsLog.shared.record(category: "mic", message: "Started background mic context capture at \(Int(contextMicCapture.sampleRate)) Hz")
+                } catch {
+                    micContextFailedNoticeShown = true
+                    let isDenied = (error as? MicCaptureError).map {
+                        if case .permissionDenied = $0 { return true }
+                        return false
+                    } ?? false
+                    if isDenied {
+                        permissions.microphone = .denied
+                    }
+                    DiagnosticsLog.shared.record(category: "mic", message: "Mic context capture skipped: \(error.localizedDescription)")
+                    bannerNotice = EngineNotice(
+                        level: .warning,
+                        message: "Mic context skipped — grant Microphone permission to include your answers.",
+                        permissionAction: isDenied ? .microphone : nil
+                    )
+                }
+            } else if !wantContextMic && contextMicActive {
+                contextMicCapture.cancel()
+                contextMicActive = false
+                micContextSegmenter.reset()
+                micVadBuffer.removeAll(keepingCapacity: true)
+                micVadCursor = 0
+                micTurnOverlapFrames = 0
+                micTurnTotalVoiceFrames = 0
+                micTurnPeakRms = 0
+            }
+            if !settings.includeMicInContext {
+                micContextFailedNoticeShown = false
+            }
 
             if settings.outputDeviceId == "default",
                Date().timeIntervalSince(lastDeviceCheck) >= 1.2 {
@@ -252,6 +321,76 @@ extension AileronEngine {
                 telemetry.peakLevel *= 0.8
             }
 
+            if contextMicActive {
+                _ = contextMicCapture.drainRaw(into: &micRawScratch)
+                if !micRawScratch.isEmpty {
+                    let mic16k = micContextPreprocessor.resampleTo16k(micRawScratch, inputSampleRate: contextMicCapture.sampleRate)
+                    let micLevels = AudioPreprocessor.measureLevels(mic16k)
+                    if micLevels.rms > 0.003 {
+                        telemetry.lastAudibleAt = Date()
+                    }
+                    micVadBuffer.append(contentsOf: mic16k)
+                    while micVadBuffer.count - micVadCursor >= SpeechSegmenter.frameSamples {
+                        let end = micVadCursor + SpeechSegmenter.frameSamples
+                        let frame = Array(micVadBuffer[micVadCursor..<end])
+                        micVadCursor = end
+
+                        let frameRms = AudioPreprocessor.measureLevels(frame).rms
+                        let remoteBleed = segmenter.isInSpeech && telemetry.rmsLevel > 0.008 && frameRms < telemetry.rmsLevel * 1.6
+                        let prob: Float? = remoteBleed ? 0.0 : await speechEngine.micVadProbability(samples512: frame)
+                        let micEvents = micContextSegmenter.process(samples16k: frame, neuralProbability: prob)
+
+                        if micContextSegmenter.isInSpeech {
+                            micTurnPeakRms = max(micTurnPeakRms, frameRms)
+                            if micContextSegmenter.lastFrameWasVoice {
+                                micTurnTotalVoiceFrames += 1
+                                if segmenter.isInSpeech {
+                                    micTurnOverlapFrames += 1
+                                }
+                            }
+                        }
+
+                        for event in micEvents {
+                            switch event {
+                            case .speechStarted:
+                                micTurnOverlapFrames = 0
+                                micTurnTotalVoiceFrames = 0
+                                micTurnPeakRms = frameRms
+                            case .turnDiscarded:
+                                micTurnOverlapFrames = 0
+                                micTurnTotalVoiceFrames = 0
+                                micTurnPeakRms = 0
+                            case .turnCompleted(_, let samples, let duration, let isHardSplit):
+                                let overlapRatio = micTurnTotalVoiceFrames > 0
+                                    ? Double(micTurnOverlapFrames) / Double(micTurnTotalVoiceFrames)
+                                    : 0.0
+                                let likelySpeakerBleed = overlapRatio > 0.6 && micTurnPeakRms < 0.06
+                                micTurnOverlapFrames = 0
+                                micTurnTotalVoiceFrames = 0
+                                micTurnPeakRms = 0
+                                if !likelySpeakerBleed {
+                                    pendingTranscriptionCount += 1
+                                    isTranscribing = true
+                                    transcriptionContinuation?.yield(CompletedTurnJob(
+                                        samples16k: samples,
+                                        duration: duration,
+                                        trailingSpeakerSamples: [],
+                                        source: .microphone,
+                                        isHardSplit: isHardSplit
+                                    ))
+                                }
+                            case .speechAudio:
+                                break
+                            }
+                        }
+                    }
+                    if micVadCursor >= 8_192 || (micVadCursor > 0 && micVadCursor == micVadBuffer.count) {
+                        micVadBuffer.removeFirst(micVadCursor)
+                        micVadCursor = 0
+                    }
+                }
+            }
+
             if settings.idleAutoStopMinutes > 0,
                let lastAudible = telemetry.lastAudibleAt,
                Date().timeIntervalSince(lastAudible) >= Double(settings.idleAutoStopMinutes * 60) {
@@ -270,6 +409,23 @@ extension AileronEngine {
         let tailEvents = segmenter.flush()
         for event in tailEvents {
             handleSegmentEvent(event, liveTextBatch: &liveTextBatch, liveSpeakerBatch: &liveSpeakerBatch)
+        }
+        if contextMicActive {
+            for event in micContextSegmenter.flush() {
+                if case .turnCompleted(_, let samples, let duration, let isHardSplit) = event {
+                    pendingTranscriptionCount += 1
+                    isTranscribing = true
+                    transcriptionContinuation?.yield(CompletedTurnJob(
+                        samples16k: samples,
+                        duration: duration,
+                        trailingSpeakerSamples: [],
+                        source: .microphone,
+                        isHardSplit: isHardSplit
+                    ))
+                }
+            }
+            contextMicCapture.cancel()
+            contextMicActive = false
         }
         transcriptionContinuation?.finish()
         transcriptionContinuation = nil
@@ -339,7 +495,7 @@ extension AileronEngine {
                 _ = try? await engine.endLiveSpeakerTurn()
             }
 
-        case .turnCompleted(_, let samples, let duration):
+        case .turnCompleted(_, let samples, let duration, let isHardSplit):
             let trailingSpeakers = liveSpeakerBatch
             livePartialText = ""
             livePartialSpeaker = nil
@@ -350,7 +506,9 @@ extension AileronEngine {
             transcriptionContinuation?.yield(CompletedTurnJob(
                 samples16k: samples,
                 duration: duration,
-                trailingSpeakerSamples: trailingSpeakers
+                trailingSpeakerSamples: trailingSpeakers,
+                source: .system,
+                isHardSplit: isHardSplit
             ))
         }
     }
@@ -362,11 +520,15 @@ extension AileronEngine {
         }
 
         var finalSpeaker: String?
-        if settings.enableSpeakerLabels && speechStatus.speakerLabelsReady {
+        if job.source == .microphone {
+            finalSpeaker = "You"
+        } else if settings.enableSpeakerLabels && speechStatus.speakerLabelsReady {
             if !job.trailingSpeakerSamples.isEmpty {
                 _ = try? await speechEngine.feedLiveSpeakers(samples16k: job.trailingSpeakerSamples)
             }
             finalSpeaker = try? await speechEngine.endLiveSpeakerTurn()
+        } else {
+            finalSpeaker = "Interviewer"
         }
 
         do {
@@ -381,7 +543,9 @@ extension AileronEngine {
                 text: outcome.text,
                 confidence: outcome.confidence,
                 duration: job.duration,
-                speaker: finalSpeaker
+                speaker: finalSpeaker,
+                source: job.source,
+                isHardSplit: job.isHardSplit
             )
         } catch {
             DiagnosticsLog.shared.record(category: "speech", message: "Transcription failed: \(error.localizedDescription)")
@@ -393,11 +557,89 @@ extension AileronEngine {
         text rawText: String,
         confidence: Float = 1.0,
         duration: Double = 1.0,
-        speaker: String? = nil
+        speaker: String? = nil,
+        source: AudioSourceKind = .system,
+        isHardSplit: Bool = false
     ) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if settings.filterBackchannels && BackchannelFilter.isBackchannel(text) {
+        guard !text.isEmpty else {
+            if source == .system && !isHardSplit,
+               let openId = openHardSplitTurnId,
+               let idx = currentSession.turns.lastIndex(where: { $0.id == openId }) {
+                openHardSplitTurnId = nil
+                let completedTurn = currentSession.turns[idx]
+                triggerAutoAnswerIfEligible(turn: completedTurn)
+            }
+            return
+        }
+
+        if source == .microphone {
+            if settings.filterBackchannels && BackchannelFilter.isBackchannel(text) {
+                return
+            }
+            let turn = TranscriptTurn(
+                sequence: currentSession.turns.count + 1,
+                text: text,
+                speaker: speaker ?? "You",
+                isQuestion: false,
+                confidence: confidence,
+                durationSeconds: duration,
+                source: .microphone
+            )
+            currentSession.turns.append(turn)
+            currentSession.updatedAt = Date()
+            persistTurnIncrementally(turn)
+            DiagnosticsLog.shared.record(
+                category: "mic",
+                message: "Mic context turn #\(turn.sequence) committed (\(Int(duration * 1000)) ms)"
+            )
+            return
+        }
+
+        let resolvedSpeaker = speaker ?? (settings.enableSpeakerLabels ? nil : "Interviewer")
+
+        if let openId = openHardSplitTurnId,
+           let idx = currentSession.turns.lastIndex(where: { $0.id == openId && $0.source == .system }) {
+            let existing = currentSession.turns[idx]
+            let mergedText = "\(existing.text) \(text)"
+            let totalDuration = existing.durationSeconds + duration
+            let weightedConfidence: Float
+            if totalDuration > 0 {
+                weightedConfidence = Float(
+                    (Double(existing.confidence) * existing.durationSeconds + Double(confidence) * duration) / totalDuration
+                )
+            } else {
+                weightedConfidence = min(existing.confidence, confidence)
+            }
+            let mergedIsQuestion = QuestionGate.isLikelyQuestion(mergedText)
+
+            currentSession.turns[idx].text = mergedText
+            currentSession.turns[idx].durationSeconds = totalDuration
+            currentSession.turns[idx].confidence = weightedConfidence
+            currentSession.turns[idx].isQuestion = mergedIsQuestion
+            if currentSession.turns[idx].speaker == nil {
+                currentSession.turns[idx].speaker = resolvedSpeaker
+            }
+            currentSession.updatedAt = Date()
+
+            let updatedTurn = currentSession.turns[idx]
+            if currentSession.title.hasPrefix("Session ") && (updatedTurn.text.count >= 24 || updatedTurn.isQuestion) {
+                currentSession.title = Self.deriveTitle(from: updatedTurn.text)
+            }
+            persistTurnIncrementally(updatedTurn)
+            DiagnosticsLog.shared.record(
+                category: "speech",
+                message: "Turn #\(updatedTurn.sequence) merged (\(Int(totalDuration * 1000)) ms, hardSplit=\(isHardSplit), question=\(mergedIsQuestion))"
+            )
+
+            openHardSplitTurnId = isHardSplit ? updatedTurn.id : nil
+            if !isHardSplit {
+                triggerAutoAnswerIfEligible(turn: updatedTurn)
+            }
+            return
+        }
+
+        if !isHardSplit && settings.filterBackchannels && BackchannelFilter.isBackchannel(text) {
             return
         }
 
@@ -405,7 +647,7 @@ extension AileronEngine {
         let turn = TranscriptTurn(
             sequence: currentSession.turns.count + 1,
             text: text,
-            speaker: speaker,
+            speaker: resolvedSpeaker,
             isQuestion: isQuestion,
             confidence: confidence,
             durationSeconds: duration,
@@ -413,21 +655,31 @@ extension AileronEngine {
         )
         currentSession.turns.append(turn)
         currentSession.updatedAt = Date()
-        if currentSession.turns.count == 1 && currentSession.title.hasPrefix("Session ") {
+        if currentSession.title.hasPrefix("Session ") && (text.count >= 24 || isQuestion) {
             currentSession.title = Self.deriveTitle(from: text)
         }
         persistTurnIncrementally(turn)
         DiagnosticsLog.shared.record(
             category: "speech",
-            message: "Turn #\(turn.sequence) committed (\(Int(duration * 1000)) ms, question=\(isQuestion))"
+            message: "Turn #\(turn.sequence) committed (\(Int(duration * 1000)) ms, hardSplit=\(isHardSplit), question=\(isQuestion))"
         )
 
-        if settings.autoAnswerQuestions && isQuestion {
-            if isStreamingAI {
-                queuedAutoPrompt = text
-            } else {
-                ask(text, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
-            }
+        openHardSplitTurnId = isHardSplit ? turn.id : nil
+        if !isHardSplit {
+            triggerAutoAnswerIfEligible(turn: turn)
+        }
+    }
+
+    private func triggerAutoAnswerIfEligible(turn: TranscriptTurn) {
+        guard settings.autoAnswerQuestions,
+              turn.source == .system,
+              QuestionGate.shouldAutoAnswer(turn.text, confidence: turn.confidence) else {
+            return
+        }
+        if isStreamingAI {
+            queuedAutoPrompt = turn.text
+        } else {
+            ask(turn.text, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
         }
     }
 

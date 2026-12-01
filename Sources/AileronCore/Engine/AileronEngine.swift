@@ -35,6 +35,8 @@ public final class AileronEngine {
         let samples16k: [Float]
         let duration: Double
         let trailingSpeakerSamples: [Float]
+        let source: AudioSourceKind
+        let isHardSplit: Bool
     }
 
     public var settings: AppSettings
@@ -69,6 +71,9 @@ public final class AileronEngine {
     internal let speechEngine: SpeechEngine
     internal let aiStreamHandler: AIStreamHandler
     internal let micCapture = MicCapture()
+    internal let contextMicCapture = MicCapture()
+    internal var contextMicActive: Bool = false
+    internal var openHardSplitTurnId: UUID?
     internal var database: DatabaseStore?
     internal var captureTask: Task<Void, Never>?
     internal var transcriptionTask: Task<Void, Never>?
@@ -84,6 +89,7 @@ public final class AileronEngine {
     internal var cachedAPIKeys: [AIProviderKind: String] = [:]
     internal var loadedKeyProviders: Set<AIProviderKind> = []
     internal var saveTask: Task<Void, Never>?
+    internal var ftsRefreshTask: Task<Void, Never>?
     internal var activeTap: SystemAudioTap?
 
     public var onStealthSettingChanged: ((Bool) -> Void)?

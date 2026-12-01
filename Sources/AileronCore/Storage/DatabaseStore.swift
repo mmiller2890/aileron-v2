@@ -275,6 +275,7 @@ public actor DatabaseStore {
 
             try updateSessionFtsLocked(session)
         }
+        try? checkpointWAL()
     }
 
     public func upsertSessionMetadata(_ session: SessionRecord) throws {
@@ -284,7 +285,7 @@ public actor DatabaseStore {
         }
     }
 
-    public func appendTurn(_ turn: TranscriptTurn, in session: SessionRecord) throws {
+    public func appendTurn(_ turn: TranscriptTurn, in session: SessionRecord, refreshFTS: Bool = true) throws {
         try inTransaction {
             try upsertSessionRowLocked(session)
             let stmt = try prepare("""
@@ -310,11 +311,13 @@ public actor DatabaseStore {
             sqlite3_bind_double(stmt, 9, turn.timestamp.timeIntervalSince1970)
             bindText(stmt, 10, turn.source.rawValue)
             try stepDone(stmt)
-            try updateSessionFtsLocked(session)
+            if refreshFTS {
+                try updateSessionFtsLocked(session)
+            }
         }
     }
 
-    public func upsertExchange(_ exchange: AIExchange, in session: SessionRecord) throws {
+    public func upsertExchange(_ exchange: AIExchange, in session: SessionRecord, refreshFTS: Bool = true) throws {
         try inTransaction {
             try upsertSessionRowLocked(session)
             let stmt = try prepare("""
@@ -344,8 +347,22 @@ public actor DatabaseStore {
             }
             sqlite3_bind_double(stmt, 10, exchange.timestamp.timeIntervalSince1970)
             try stepDone(stmt)
+            if refreshFTS {
+                try updateSessionFtsLocked(session)
+            }
+        }
+    }
+
+    public func refreshSessionFTS(_ session: SessionRecord) throws {
+        try inTransaction {
+            try upsertSessionRowLocked(session)
             try updateSessionFtsLocked(session)
         }
+    }
+
+    public func checkpointWAL() throws {
+        guard let db else { throw DatabaseError.openFailed("Database closed") }
+        try Self.execRaw(db: db, sql: "PRAGMA wal_checkpoint(PASSIVE);")
     }
 
     private func upsertSessionRowLocked(_ session: SessionRecord) throws {
