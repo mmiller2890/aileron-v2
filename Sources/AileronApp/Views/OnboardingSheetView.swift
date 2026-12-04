@@ -49,7 +49,7 @@ public struct OnboardingSheetView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("AI Provider: \(engine.settings.activeProvider.displayName)")
+                            Text("AI Provider: \(engine.settings.activeProvider.effectiveDisplayName(model: engine.settings.config(for: engine.settings.activeProvider).model))")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(theme.textPrimary)
                             Text(aiStatusSubtitle)

@@ -1010,4 +1010,152 @@ final class AileronCoreTests: XCTestCase {
         XCTAssertEqual(afterRefresh.count, 1)
         XCTAssertEqual(afterRefresh[0].id, session.id)
     }
+
+    @MainActor
+    func testHardSplitFollowedByDiscardedTailFinalizesAndDoesNotMergeNextTurn() async throws {
+        let hub = ControlledStreamHub()
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            aiStreamHandler: { _, _, _, _, messages in
+                let prompt = messages.last?.text ?? ""
+                return AsyncThrowingStream { continuation in
+                    Task {
+                        await hub.register(prompt: prompt, continuation: continuation)
+                    }
+                }
+            },
+            autoBootstrap: false
+        )
+
+        engine.commitTranscribedTurn(
+            text: "Walk me through how you troubleshoot a failing Okta MFA enrollment across macOS endpoints?",
+            confidence: 0.96,
+            duration: 44.8,
+            isHardSplit: true
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        let countBeforeFinalize = await hub.count()
+        XCTAssertEqual(countBeforeFinalize, 0)
+
+        engine.finalizeOpenHardSplitTurn()
+        for _ in 0..<40 where await hub.count() < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let countAfterFinalize = await hub.count()
+        XCTAssertEqual(countAfterFinalize, 1)
+
+        await hub.yield("Confirm Okta system log failure reason, verify system clock, and re-enroll.", at: 0)
+        await hub.finish(at: 0)
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        engine.commitTranscribedTurn(
+            text: "Great, next let us switch gears to onboarding workflows.",
+            confidence: 0.95,
+            duration: 4.0,
+            isHardSplit: false
+        )
+        XCTAssertEqual(engine.currentSession.turns.count, 2)
+        XCTAssertFalse(engine.currentSession.turns[0].text.contains("switch gears"))
+    }
+
+    func testQuestionGateMonologuesRhetoricalTagsSmallTalkAndTellMeWhat() {
+        let missedBehavioral = "No worries at all. So tell me what you love around technical support and what about your current role makes you want a change"
+        XCTAssertTrue(QuestionGate.isLikelyQuestion(missedBehavioral))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer(missedBehavioral, confidence: 0.96))
+
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Some of the apps we support are Microsoft Teams, of course, right? And conference rooms."))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("I know you were surprised when you saw no bugs, right?"))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Airway? Okay. Oh good. Okay."))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Absolutely, thank you. Take care, okay? All right. Bye-bye."))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("How are how are you?", confidence: 0.95))
+
+        let longMonologue =
+            "I'll give you both. How about that? Give me an example. I've had technicians promoted to analysts and managers across five disciplines. " +
+            "So for you as a technician you pull tickets from the queue based on priority and SLA, dispatch to desks, help with floor expansion projects, " +
+            "connect monitors and docking stations, and support walk-up needs. For me it is strategy: how do I build a roadmap for more space? " +
+            "My role is built around enabling your team so you can support every customer across the building cleanly and reliably every single week."
+        XCTAssertFalse(QuestionGate.isLikelyQuestion(longMonologue))
+    }
+
+    @MainActor
+    func testTranscriptEchoFilterAndMicTurnCoalescing() {
+        let remote = ["Yeah, sure, absolutely. Fire away."]
+        XCTAssertEqual(TranscriptEchoFilter.stripEcho(micText: "Sure, absolutely. Fire away.", recentRemoteTexts: remote), "")
+
+        let remoteQuestion = ["Okay, yeah, where did you come from moving to Seattle?"]
+        let stripped = TranscriptEchoFilter.stripEcho(
+            micText: "Okay, yeah, where did you come from moving to Seattle? I moved from Charlotte.",
+            recentRemoteTexts: remoteQuestion
+        )
+        XCTAssertEqual(stripped, "I moved from Charlotte.")
+
+        let settings = VADSettings(sensitivity: 0.55, silenceEndMs: 400, minSpeechMs: 250, maxTurnSeconds: 45)
+        let seg = SpeechSegmenter(settings: settings)
+        let preSamples = [Float](repeating: 0.5, count: 4096)
+        _ = seg.process(samples16k: preSamples, neuralProbability: 0.05)
+        seg.clearPreBuffer()
+        let startEvents = seg.process(samples16k: [Float](repeating: 0.2, count: 512), neuralProbability: 0.95)
+        let emittedSamples = startEvents.compactMap { event -> Int? in
+            if case .speechAudio(_, let samples) = event { return samples.count }
+            return nil
+        }.reduce(0, +)
+        XCTAssertEqual(emittedSamples, 512)
+
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            autoBootstrap: false
+        )
+        engine.commitTranscribedTurn(text: "Yeah, sure, absolutely. Fire away.", confidence: 0.95, duration: 2.5, source: .system)
+        engine.commitTranscribedTurn(text: "Sure, absolutely. Fire away.", confidence: 0.90, duration: 2.0, source: .microphone)
+        XCTAssertEqual(engine.currentSession.turns.count, 1)
+
+        engine.commitTranscribedTurn(text: "I started working with Linux in my home lab.", confidence: 0.95, duration: 4.0, source: .microphone)
+        engine.commitTranscribedTurn(text: "Mostly testing Bash scripts and virtual machines.", confidence: 0.94, duration: 4.0, source: .microphone)
+        XCTAssertEqual(engine.currentSession.turns.count, 2)
+        XCTAssertEqual(engine.currentSession.turns[1].source, .microphone)
+        XCTAssertTrue(engine.currentSession.turns[1].text.contains("home lab"))
+        XCTAssertTrue(engine.currentSession.turns[1].text.contains("virtual machines"))
+    }
+
+    @MainActor
+    func testOvernightSessionCreatedAtResetAndGreetingTitleGuard() {
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            autoBootstrap: false
+        )
+        let yesterday = Date().addingTimeInterval(-72_000)
+        engine.currentSession.createdAt = yesterday
+        engine.currentSession.title = "Session Dec 1, 12:08"
+
+        engine.commitTranscribedTurn(text: "How are how are you?", confidence: 0.94, duration: 2.0, source: .system)
+        XCTAssertGreaterThan(engine.currentSession.createdAt.timeIntervalSince(yesterday), 60_000)
+        XCTAssertTrue(engine.currentSession.title.hasPrefix("Session "))
+
+        engine.commitTranscribedTurn(
+            text: "Walk me through your endpoint patching workflow across macOS and Windows.",
+            confidence: 0.96,
+            duration: 6.0,
+            source: .system
+        )
+        XCTAssertTrue(engine.currentSession.title.contains("Walk me through"))
+    }
+
+    func testCloudOllamaDetectionAndPromptGuardrails() {
+        XCTAssertTrue(AIProviderKind.ollama.isEffectivelyLocal(model: "llama3.2"))
+        XCTAssertEqual(AIProviderKind.ollama.effectiveDisplayName(model: "llama3.2"), "Ollama (Local)")
+        XCTAssertFalse(AIProviderKind.ollama.isEffectivelyLocal(model: "mimo-v2.6-flash:cloud"))
+        XCTAssertEqual(AIProviderKind.ollama.effectiveDisplayName(model: "mimo-v2.6-flash:cloud"), "Ollama (Cloud)")
+        XCTAssertFalse(AIProviderKind.openAI.isEffectivelyLocal(model: "gpt-4.1-mini"))
+
+        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Never invent or guess specific tool"))
+        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Strictly honor any word or bullet cap"))
+    }
 }

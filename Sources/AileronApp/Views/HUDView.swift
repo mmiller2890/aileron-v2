@@ -100,6 +100,20 @@ private struct HUDContentView: View {
             .buttonStyle(SoftButtonStyle(engine.telemetry.isCapturing ? .live : .subtle, compact: true))
             .help("Start or stop listening (⌘⇧A)")
 
+            if engine.isContextMicActive && !engine.isRecordingMic {
+                HStack(spacing: 4) {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 9.5))
+                    Text("Mic")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(theme.danger)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(theme.danger.opacity(0.16)))
+                .help("Capturing your microphone locally for conversation context")
+            }
+
             HStack(spacing: 6) {
                 if engine.pendingScreenshot != nil {
                     HStack(spacing: 4) {

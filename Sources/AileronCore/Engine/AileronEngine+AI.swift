@@ -93,16 +93,21 @@ extension AileronEngine {
             speakerAliases: currentSession.speakerAliases
         )
 
+        let now = Date()
+        if currentSession.turns.isEmpty && currentSession.exchanges.isEmpty {
+            currentSession.createdAt = now
+        }
         let exchange = AIExchange(
             prompt: trimmed,
             response: "",
-            providerName: provider.displayName,
+            providerName: provider.effectiveDisplayName(model: config.model),
             modelName: config.model,
             hasScreenshot: screenshot != nil,
-            triggeredAutomatically: triggeredAutomatically
+            triggeredAutomatically: triggeredAutomatically,
+            timestamp: now
         )
         currentSession.exchanges.append(exchange)
-        currentSession.updatedAt = Date()
+        currentSession.updatedAt = now
         if currentSession.exchanges.count == 1 && currentSession.turns.isEmpty && currentSession.title.hasPrefix("Session ") {
             currentSession.title = Self.deriveTitle(from: trimmed)
         }

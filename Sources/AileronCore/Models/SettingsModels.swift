@@ -72,6 +72,19 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
         self == .ollama || self == .lmStudio
     }
 
+    public func isEffectivelyLocal(model: String) -> Bool {
+        guard isLocal else { return false }
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !lower.hasSuffix(":cloud") && !lower.contains("-cloud")
+    }
+
+    public func effectiveDisplayName(model: String) -> String {
+        if self == .ollama && !isEffectivelyLocal(model: model) {
+            return "Ollama (Cloud)"
+        }
+        return displayName
+    }
+
     public var supportsVision: Bool {
         switch self {
         case .groq: return false

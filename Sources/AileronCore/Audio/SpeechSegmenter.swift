@@ -38,6 +38,10 @@ public final class SpeechSegmenter {
         lastFrameWasVoice = false
     }
 
+    public func clearPreBuffer() {
+        preBuffer.removeAll(keepingCapacity: true)
+    }
+
     public func process(samples16k: [Float], neuralProbability: Float?) -> [SpeechSegmentEvent] {
         guard !samples16k.isEmpty else { return [] }
         var events: [SpeechSegmentEvent] = []

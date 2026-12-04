@@ -213,7 +213,7 @@ aileron-v2/
 └── scripts/            # AppIcon.icns generator, Hardened Runtime bundler & .dmg/.zip release packager
 ```
 
-Run the core unit test suite (`30` tests covering concurrent SPSC ring buffering, anti-aliased resampling, 32 ms VAD gap separation, hard-split turn coalescing, `QuestionGate` precision, pinned intro prompt context, mic-in-context isolation, end-to-end capture-to-answer queueing, cancellation safety, Keychain caching, incremental SQLite + deferred FTS/WAL checkpoints, settings migration & recovery, endpoint/model security, prompt fencing, diagnostics redaction, and malformed streams):
+Run the core unit test suite (`35` tests covering concurrent SPSC ring buffering, anti-aliased resampling, 32 ms VAD gap separation, hard-split coalescing & discarded-tail finalization, `QuestionGate` monologue/small-talk precision, speaker-to-mic echo stripping, pinned intro prompt context, mic-in-context isolation, cloud-model detection, end-to-end capture-to-answer queueing, cancellation safety, Keychain caching, incremental SQLite + deferred FTS/WAL checkpoints, settings migration & recovery, endpoint/model security, prompt fencing, diagnostics redaction, and malformed streams):
 
 ```bash
 swift test

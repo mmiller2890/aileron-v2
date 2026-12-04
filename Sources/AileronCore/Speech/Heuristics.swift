@@ -41,9 +41,31 @@ public enum BackchannelFilter {
 public enum QuestionGate {
     public static let minAutoAnswerWords: Int = 4
     public static let minAutoAnswerConfidence: Float = 0.70
+    private static let longMonologueWordThreshold: Int = 65
+    private static let monologueTrailingWords: Int = 55
 
     private static let trivialQuestionPattern = try! NSRegularExpression(
         pattern: "^(?:oh[,\\s]+|well[,\\s]+|um[,\\s]+|uh[,\\s]+|wait[,\\s]+|so[,\\s]+)*(?:what|huh|really|right|yeah|yes|no|okay|ok|sure|sorry|pardon|excuse me|you know|isn't it|aren't they|don't you|didn't it)\\?*$",
+        options: [.caseInsensitive]
+    )
+    private static let shortConfirmEchoPattern = try! NSRegularExpression(
+        pattern: "^[\\p{L}\\p{N}'\\-]{1,24}\\?(?:\\s+(?:okay|ok|oh|good|great|got it|sure|yeah|yes|right|cool|awesome)[.,!\\s]*)+$",
+        options: [.caseInsensitive]
+    )
+    private static let smallTalkGreetingPattern = try! NSRegularExpression(
+        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me|how you liking it(?:\\s+so far)?)[?!.,\\s]*$",
+        options: [.caseInsensitive]
+    )
+    private static let farewellPattern = try! NSRegularExpression(
+        pattern: "\\b(?:bye[\\-\\s]?bye|goodbye|have a (?:good|great|nice|wonderful) (?:rest of your )?day|take care|see you|talk (?:to you )?soon|good talking to you)\\b",
+        options: [.caseInsensitive]
+    )
+    private static let rhetoricalTagQuestionPattern = try! NSRegularExpression(
+        pattern: "(?:,|\\s)+(?:right|okay|ok|you know|isn['’]t it|aren['’]t they|wouldn['’]t you|don['’]t you|doesn['’]t it|how about that|does that make sense)\\?",
+        options: [.caseInsensitive]
+    )
+    private static let selfDirectedRhetoricalPattern = try! NSRegularExpression(
+        pattern: "\\b(?:how do i|what (?:[a-z]+\\s+){0,2}do we|how would i)\\b[^.?!]*\\?",
         options: [.caseInsensitive]
     )
     private static let questionMarkPattern = try! NSRegularExpression(
@@ -63,7 +85,7 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let embeddedPattern = try! NSRegularExpression(
-        pattern: "\\b(?:can you|could you|would you|will you|do you|did you|have you|are you|tell me about|tell me how|tell me why|explain how|explain why|describe a time|describe how|walk me through|what is|what are|what['’]s|what was|what were|what do you|what you(?:['’]d|\\s+would) do differently|how do you|how would you|how did you|how does|how (?:did|would) that turn out|how you(?:['’]d|\\s+(?:would|handle|determine|communicate|prioritize|view))|why do you|why would you|why is|give me an example|give an example|any examples? (?:of|where|when)|a time (?:when|where)|lessons? learned|go over your|feel free to (?:share|walk|go over|explain|describe))\\b",
+        pattern: "\\b(?:can you|could you|would you|will you|do you|did you|have you|are you|tell me (?:a little )?(?:more )?(?:about|what|how|why)|explain how|explain why|describe a time|describe how|walk me through|what is|what are|what['’]s|what was|what were|what do you|what about (?:those|that|this|your|the|when|if)|what you(?:['’]d|\\s+would) do differently|how do you|how would you|how did you|how does|how (?:did|would) that turn out|how you(?:['’]d|\\s+(?:would|handle|determine|communicate|prioritize|view))|why do you|why would you|why is|give me an example|give an example|any examples? (?:of|where|when)|a time (?:when|where)|lessons? learned|go over your|feel free to (?:share|walk|go over|explain|describe))\\b",
         options: [.caseInsensitive]
     )
 
@@ -71,33 +93,178 @@ public enum QuestionGate {
         text.split { $0.isWhitespace || $0.isNewline }.count
     }
 
+    public static func isSmallTalkGreeting(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, wordCount(trimmed) <= 20 else { return false }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        return smallTalkGreetingPattern.firstMatch(in: trimmed, range: range) != nil
+    }
+
+    private static func stripRhetoricalPatterns(_ text: String) -> String {
+        var cleaned = text
+        let r1 = NSRange(cleaned.startIndex..., in: cleaned)
+        cleaned = rhetoricalTagQuestionPattern.stringByReplacingMatches(in: cleaned, range: r1, withTemplate: ".")
+        let r2 = NSRange(cleaned.startIndex..., in: cleaned)
+        cleaned = selfDirectedRhetoricalPattern.stringByReplacingMatches(in: cleaned, range: r2, withTemplate: "")
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func focusWindow(for text: String) -> String {
+        let words = text.split { $0.isWhitespace || $0.isNewline }
+        guard words.count > longMonologueWordThreshold else { return text }
+        return words.suffix(monologueTrailingWords).joined(separator: " ")
+    }
+
     public static func isLikelyQuestion(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let range = NSRange(trimmed.startIndex..., in: trimmed)
-        if trivialQuestionPattern.firstMatch(in: trimmed, range: range) != nil {
+        let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
+        if trivialQuestionPattern.firstMatch(in: trimmed, range: fullRange) != nil {
             return false
         }
-        if questionMarkPattern.firstMatch(in: trimmed, range: range) != nil {
+        if shortConfirmEchoPattern.firstMatch(in: trimmed, range: fullRange) != nil {
+            return false
+        }
+
+        let focused = focusWindow(for: trimmed)
+        let stripped = stripRhetoricalPatterns(focused)
+        guard !stripped.isEmpty else { return false }
+        let strippedRange = NSRange(stripped.startIndex..., in: stripped)
+
+        if wordCount(trimmed) <= 25 && farewellPattern.firstMatch(in: trimmed, range: fullRange) != nil {
+            if embeddedPattern.firstMatch(in: stripped, range: strippedRange) == nil {
+                return false
+            }
+        }
+
+        if questionMarkPattern.firstMatch(in: stripped, range: strippedRange) != nil {
             return true
         }
-        if leadingPromptPattern.firstMatch(in: trimmed, range: range) != nil {
+        if leadingPromptPattern.firstMatch(in: stripped, range: strippedRange) != nil {
             return true
         }
-        if leadingWhQuestionPattern.firstMatch(in: trimmed, range: range) != nil {
+        if leadingWhQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
             return true
         }
-        if leadingAuxiliaryQuestionPattern.firstMatch(in: trimmed, range: range) != nil {
+        if leadingAuxiliaryQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
             return true
         }
-        return embeddedPattern.firstMatch(in: trimmed, range: range) != nil
+        return embeddedPattern.firstMatch(in: stripped, range: strippedRange) != nil
     }
 
     public static func shouldAutoAnswer(_ text: String, confidence: Float = 1.0) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isSmallTalkGreeting(trimmed) else { return false }
         guard isLikelyQuestion(trimmed) else { return false }
         guard confidence >= minAutoAnswerConfidence else { return false }
         return wordCount(trimmed) >= minAutoAnswerWords
+    }
+}
+
+public enum TranscriptEchoFilter {
+    private static func normalizedTokens(_ text: String) -> [(norm: String, range: Range<String.Index>)] {
+        var result: [(String, Range<String.Index>)] = []
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            while idx < text.endIndex && (text[idx].isWhitespace || text[idx].isNewline) {
+                idx = text.index(after: idx)
+            }
+            guard idx < text.endIndex else { break }
+            var end = idx
+            while end < text.endIndex && !text[end].isWhitespace && !text[end].isNewline {
+                end = text.index(after: end)
+            }
+            let raw = String(text[idx..<end])
+            let norm = raw.lowercased().filter { $0.isLetter || $0.isNumber }
+            if !norm.isEmpty {
+                result.append((norm, idx..<end))
+            }
+            idx = end
+        }
+        return result
+    }
+
+    public static func stripEcho(micText: String, recentRemoteTexts: [String]) -> String {
+        let trimmed = micText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !recentRemoteTexts.isEmpty else { return trimmed }
+
+        let micTokens = normalizedTokens(trimmed)
+        guard !micTokens.isEmpty else { return trimmed }
+        let micNorms = micTokens.map(\.norm)
+
+        var bestTrimCount = 0
+
+        for remote in recentRemoteTexts {
+            let remoteNorms = normalizedTokens(remote).map(\.norm)
+            guard remoteNorms.count >= 2 else { continue }
+
+            let remoteSet = Set(remoteNorms)
+            if micNorms.count >= 2 && micNorms.count <= remoteNorms.count + 4 {
+                let hits = micNorms.filter { remoteSet.contains($0) }.count
+                if Double(hits) / Double(micNorms.count) >= 0.80 && containsSubsequenceOverlap(micNorms, in: remoteNorms) {
+                    return ""
+                }
+            }
+
+            let maxPrefix = min(micNorms.count, remoteNorms.count)
+            for start in 0..<remoteNorms.count {
+                var r = start
+                var m = 0
+                var matched = 0
+                var misses = 0
+                var lastMatchedM = 0
+                while m < maxPrefix && r < remoteNorms.count {
+                    if micNorms[m] == remoteNorms[r] {
+                        matched += 1
+                        lastMatchedM = m + 1
+                        m += 1
+                        r += 1
+                    } else if m + 1 < maxPrefix && micNorms[m + 1] == remoteNorms[r] && misses < 2 {
+                        misses += 1
+                        m += 1
+                    } else if r + 1 < remoteNorms.count && micNorms[m] == remoteNorms[r + 1] && misses < 2 {
+                        misses += 1
+                        r += 1
+                    } else {
+                        break
+                    }
+                }
+                if matched >= 3 && lastMatchedM > bestTrimCount {
+                    let matchRatio = Double(matched) / Double(lastMatchedM)
+                    if matchRatio >= 0.72 {
+                        bestTrimCount = lastMatchedM
+                    }
+                }
+            }
+        }
+
+        if bestTrimCount >= micTokens.count {
+            return ""
+        }
+        if bestTrimCount > 0 {
+            let cutStart = micTokens[bestTrimCount].range.lowerBound
+            let leadingTrimSet = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: ".,;:!?-"))
+            let remainder = String(trimmed[cutStart...].drop(while: { ch in
+                ch.unicodeScalars.allSatisfy { leadingTrimSet.contains($0) }
+            }))
+            return remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    private static func containsSubsequenceOverlap(_ needle: [String], in haystack: [String]) -> Bool {
+        var h = 0
+        var matched = 0
+        for token in needle {
+            while h < haystack.count && haystack[h] != token {
+                h += 1
+            }
+            if h < haystack.count {
+                matched += 1
+                h += 1
+            }
+        }
+        return Double(matched) / Double(needle.count) >= 0.75
     }
 }
 

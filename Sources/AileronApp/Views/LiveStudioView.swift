@@ -312,6 +312,19 @@ public struct LiveStudioView: View {
                 highlighted: engine.isStreamingAI
             )
             Spacer()
+            if engine.isContextMicActive {
+                HStack(spacing: 4) {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 9.5))
+                    Text("Mic On")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(theme.danger)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Capsule().fill(theme.danger.opacity(0.16)))
+                .help("Capturing your microphone locally as \"You\" for conversation context")
+            }
             if engine.telemetry.isCapturing {
                 Text(engine.telemetry.activeDeviceName)
                     .font(.system(size: 11))

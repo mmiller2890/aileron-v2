@@ -70,10 +70,14 @@ public struct ProvidersAndSpeechView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
                 Spacer()
+                let isTrulyLocal = activeKind.isEffectivelyLocal(model: activeConfig.model)
+                let pillTitle = isTrulyLocal ? "Local" : (activeKind == .ollama ? "Cloud via Ollama" : "Cloud · Keychain")
+                let pillColor = isTrulyLocal ? theme.live : (activeKind == .ollama ? theme.warn : theme.textSecondary)
+                let pillFill = isTrulyLocal ? theme.liveTint : (activeKind == .ollama ? theme.warn.opacity(0.16) : theme.surfaceElevated)
                 SoftPill(
-                    activeKind.isLocal ? "Local" : "Keychain Secured",
-                    color: activeKind.isLocal ? theme.live : theme.textSecondary,
-                    fill: activeKind.isLocal ? theme.liveTint : theme.surfaceElevated
+                    pillTitle,
+                    color: pillColor,
+                    fill: pillFill
                 )
             }
 

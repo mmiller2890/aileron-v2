@@ -37,6 +37,23 @@ public final class AileronEngine {
         let trailingSpeakerSamples: [Float]
         let source: AudioSourceKind
         let isHardSplit: Bool
+        let finalizeOnly: Bool
+
+        init(
+            samples16k: [Float],
+            duration: Double,
+            trailingSpeakerSamples: [Float],
+            source: AudioSourceKind,
+            isHardSplit: Bool,
+            finalizeOnly: Bool = false
+        ) {
+            self.samples16k = samples16k
+            self.duration = duration
+            self.trailingSpeakerSamples = trailingSpeakerSamples
+            self.source = source
+            self.isHardSplit = isHardSplit
+            self.finalizeOnly = finalizeOnly
+        }
     }
 
     public var settings: AppSettings
@@ -64,6 +81,7 @@ public final class AileronEngine {
     public var streamingExchangeId: UUID?
     public var pendingScreenshot: CapturedScreenshot?
     public var isRecordingMic: Bool = false
+    public var isContextMicActive: Bool = false
     public var isGeneratingSummary: Bool = false
     public var bannerNotice: EngineNotice?
 
@@ -72,7 +90,6 @@ public final class AileronEngine {
     internal let aiStreamHandler: AIStreamHandler
     internal let micCapture = MicCapture()
     internal let contextMicCapture = MicCapture()
-    internal var contextMicActive: Bool = false
     internal var openHardSplitTurnId: UUID?
     internal var database: DatabaseStore?
     internal var captureTask: Task<Void, Never>?

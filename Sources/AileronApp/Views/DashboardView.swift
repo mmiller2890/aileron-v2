@@ -191,16 +191,30 @@ private struct DashboardRootContent: View {
                 }
                 .buttonStyle(.plain)
 
+                let activeModel = engine.settings.config(for: engine.settings.activeProvider).model
+                let isModelLocal = engine.settings.activeProvider.isEffectivelyLocal(model: activeModel)
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(engine.settings.stealthScreenShareProtection ? theme.live : theme.sidebarTextTertiary)
+                        .fill(engine.isContextMicActive ? theme.danger : (engine.settings.stealthScreenShareProtection ? theme.live : theme.sidebarTextTertiary))
                         .frame(width: 6.5, height: 6.5)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(engine.settings.config(for: engine.settings.activeProvider).model)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.sidebarTextSecondary)
-                            .lineLimit(1)
-                        Text(engine.settings.stealthScreenShareProtection ? "Hidden from screen share" : "Visible to screen share")
+                        HStack(spacing: 5) {
+                            Text(activeModel)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(theme.sidebarTextSecondary)
+                                .lineLimit(1)
+                            if !isModelLocal {
+                                Text("Cloud")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(theme.warn)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(theme.warn.opacity(0.18)))
+                            }
+                        }
+                        Text(engine.isContextMicActive
+                             ? "Mic live · \(engine.settings.stealthScreenShareProtection ? "Hidden" : "Visible")"
+                             : (engine.settings.stealthScreenShareProtection ? "Hidden from screen share" : "Visible to screen share"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(theme.sidebarTextTertiary)
                             .lineLimit(1)

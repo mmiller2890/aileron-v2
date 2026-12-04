@@ -86,9 +86,10 @@ public final class DiagnosticsLog: @unchecked Sendable {
         lines.append("CPU Count: \(info.processorCount)")
         lines.append("Physical Memory: \(info.physicalMemory / (1024 * 1024 * 1024)) GB")
         lines.append("")
+        let activeModel = settings.config(for: settings.activeProvider).model
         lines.append("Configuration (Secrets Redacted):")
-        lines.append("- Active Provider: \(settings.activeProvider.displayName)")
-        lines.append("- Model: \(settings.config(for: settings.activeProvider).model)")
+        lines.append("- Active Provider: \(settings.activeProvider.effectiveDisplayName(model: activeModel))")
+        lines.append("- Model: \(activeModel)")
         lines.append("- Streaming Latency: \(settings.streamingLatency.displayName)")
         lines.append("- Output Device Pref: \(settings.outputDeviceId)")
         lines.append("- Input Device Pref: \(settings.inputDeviceId)")
