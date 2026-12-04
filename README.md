@@ -96,7 +96,7 @@ Downloads the latest Apple Silicon release, verifies its SHA-256 checksum, insta
 
 ### Option 2: Direct Download (`.dmg` or `.zip`)
 
-Download `Aileron-v2.0.1-arm64.dmg` from the **[Latest GitHub Release](https://github.com/mmiller2890/aileron-v2/releases/latest)** and drag **Aileron** into **Applications**.
+Download `Aileron-v2.0.2-arm64.dmg` from the **[Latest GitHub Release](https://github.com/mmiller2890/aileron-v2/releases/latest)** and drag **Aileron** into **Applications**.
 
 > **First-open macOS note:** Aileron is currently ad-hoc signed (not Apple-notarized). If macOS warns when opening a browser-downloaded `.dmg`, run `xattr -cr /Applications/Aileron.app` once in Terminal — or use the one-line installer above.
 

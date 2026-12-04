@@ -5,3 +5,4 @@ DerivedData/
 *.xcodeproj
 *.xcworkspace
 .DS_Store
+.code-review-graph/
