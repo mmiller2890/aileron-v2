@@ -87,7 +87,7 @@ extension AileronEngine {
 
     public func startListening() {
         guard !telemetry.isCapturing else { return }
-        bannerNotice = nil
+        bannerNotice = staleSessionNoticeIfNeeded()
         telemetry.isCapturing = true
         telemetry.lastAudibleAt = Date()
 
@@ -746,16 +746,65 @@ extension AileronEngine {
         }
     }
 
+    internal func staleSessionNoticeIfNeeded(now: Date = Date(), staleMinutes: Double = 30) -> EngineNotice? {
+        guard !currentSession.turns.isEmpty || !currentSession.exchanges.isEmpty else {
+            return nil
+        }
+        guard now.timeIntervalSince(currentSession.updatedAt) >= staleMinutes * 60 else {
+            return nil
+        }
+        return EngineNotice(
+            level: .info,
+            message: "Continuing an earlier session — start fresh to keep prior practice out of context.",
+            suggestNewSession: true
+        )
+    }
+
+    internal func buildAutoAnswerPrompt(for turn: TranscriptTurn) -> String {
+        let words = QuestionGate.wordCount(turn.text)
+        let lower = turn.text.lowercased()
+        let startsWithContinuation = lower.hasPrefix("but ") || lower.hasPrefix("and ") || lower.hasPrefix("so ") || lower.hasPrefix("then ") || lower.hasPrefix("now ")
+        let hasReference = lower.contains("that one") || lower.contains("this one") || lower.contains("on that") || lower.contains("about that") || lower.contains("that scenario") || lower.contains("for that")
+        guard words <= 22 || (words <= 30 && (startsWithContinuation || hasReference)) else {
+            return turn.text
+        }
+        guard let turnIdx = currentSession.turns.lastIndex(where: { $0.id == turn.id }), turnIdx > 0 else {
+            return turn.text
+        }
+
+        let lastExchangeTs = currentSession.exchanges.last?.timestamp
+        var leadIns: [String] = []
+        var totalLeadChars = 0
+        var anchorTs = turn.timestamp
+        var cursor = turnIdx - 1
+
+        while cursor >= 0 && leadIns.count < 2 {
+            let candidate = currentSession.turns[cursor]
+            guard candidate.source == .system, !candidate.isQuestion else { break }
+            if let lastExTs = lastExchangeTs, candidate.timestamp < lastExTs { break }
+            guard anchorTs.timeIntervalSince(candidate.timestamp) <= 25.0 else { break }
+            guard totalLeadChars + candidate.text.count <= 450 else { break }
+            leadIns.append(candidate.text)
+            totalLeadChars += candidate.text.count
+            anchorTs = candidate.timestamp
+            cursor -= 1
+        }
+
+        guard !leadIns.isEmpty else { return turn.text }
+        return (leadIns.reversed() + [turn.text]).joined(separator: " ")
+    }
+
     private func triggerAutoAnswerIfEligible(turn: TranscriptTurn) {
         guard settings.autoAnswerQuestions,
               turn.source == .system,
               QuestionGate.shouldAutoAnswer(turn.text, confidence: turn.confidence) else {
             return
         }
+        let prompt = buildAutoAnswerPrompt(for: turn)
         if isStreamingAI {
-            queuedAutoPrompt = turn.text
+            queuedAutoPrompt = prompt
         } else {
-            ask(turn.text, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
+            ask(prompt, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
         }
     }
 

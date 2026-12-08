@@ -53,7 +53,7 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let smallTalkGreetingPattern = try! NSRegularExpression(
-        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me|how you liking it(?:\\s+so far)?)[?!.,\\s]*$",
+        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good|there we go)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me(?:\\s+(?:okay|ok|now|alright|clearly|fine))?|can you see me(?:\\s+(?:okay|ok|now|alright|yet))?(?:[?.!\\s]+no[,\\s]+you can['’]t\\.?)?|how['’]s that|is my (?:mic|audio|camera|video|screen) working|how you liking it(?:\\s+so far)?)[?!.,\\s]*$",
         options: [.caseInsensitive]
     )
     private static let farewellPattern = try! NSRegularExpression(
@@ -65,7 +65,11 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let selfDirectedRhetoricalPattern = try! NSRegularExpression(
-        pattern: "\\b(?:how do i|what (?:[a-z]+\\s+){0,2}do we|how would i)\\b[^.?!]*\\?",
+        pattern: "\\b(?:how do i|what do i|what now|what else (?:have we got|do we do|is there)|what (?:[a-z]+\\s+){0,2}do we|how would i)\\b[^.?!]*\\?",
+        options: [.caseInsensitive]
+    )
+    private static let answeredLeadCheckPattern = try! NSRegularExpression(
+        pattern: "^(?:you know [^.?!]{1,28}\\?\\s*(?:(?:yeah|yes|okay|ok)[.,!\\s]*)+)+",
         options: [.caseInsensitive]
     )
     private static let questionMarkPattern = try! NSRegularExpression(
@@ -85,7 +89,7 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let embeddedPattern = try! NSRegularExpression(
-        pattern: "\\b(?:can you|could you|would you|will you|do you|did you|have you|are you|tell me (?:a little )?(?:more )?(?:about|what|how|why)|explain how|explain why|describe a time|describe how|walk me through|what is|what are|what['’]s|what was|what were|what do you|what about (?:those|that|this|your|the|when|if)|what you(?:['’]d|\\s+would) do differently|how do you|how would you|how did you|how does|how (?:did|would) that turn out|how you(?:['’]d|\\s+(?:would|handle|determine|communicate|prioritize|view))|why do you|why would you|why is|give me an example|give an example|any examples? (?:of|where|when)|a time (?:when|where)|lessons? learned|go over your|feel free to (?:share|walk|go over|explain|describe))\\b",
+        pattern: "\\b(?:can you|could you|would you|will you|do you|did you|have you|are you|asking (?:you )?(?:what|how|why|about|if|whether)|tell me (?:a little )?(?:more )?(?:about|what|how|why)|explain how|explain why|describe a time|describe how|walk me through|what is|what are|what['’]s|what was|what were|what do you|what about (?:those|that|this|your|the|when|if)|what you(?:['’]d|\\s+would) do differently|how do you|how would you|how did you|how does|how (?:did|would) that turn out|how you(?:['’]d|\\s+(?:would|handle|determine|communicate|prioritize|view))|why do you|why would you|why is|give me an example|give an example|any examples? (?:of|where|when)|a time (?:when|where)|lessons? learned|go over your|feel free to (?:share|walk|go over|explain|describe))\\b",
         options: [.caseInsensitive]
     )
 
@@ -102,6 +106,8 @@ public enum QuestionGate {
 
     private static func stripRhetoricalPatterns(_ text: String) -> String {
         var cleaned = text
+        let r0 = NSRange(cleaned.startIndex..., in: cleaned)
+        cleaned = answeredLeadCheckPattern.stringByReplacingMatches(in: cleaned, range: r0, withTemplate: "")
         let r1 = NSRange(cleaned.startIndex..., in: cleaned)
         cleaned = rhetoricalTagQuestionPattern.stringByReplacingMatches(in: cleaned, range: r1, withTemplate: ".")
         let r2 = NSRange(cleaned.startIndex..., in: cleaned)

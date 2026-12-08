@@ -12,11 +12,18 @@ public struct EngineNotice: Identifiable, Equatable, Sendable {
     public let level: Level
     public let message: String
     public let permissionAction: PermissionKind?
+    public let suggestNewSession: Bool
 
-    public init(level: Level, message: String, permissionAction: PermissionKind? = nil) {
+    public init(
+        level: Level,
+        message: String,
+        permissionAction: PermissionKind? = nil,
+        suggestNewSession: Bool = false
+    ) {
         self.level = level
         self.message = message
         self.permissionAction = permissionAction
+        self.suggestNewSession = suggestNewSession
     }
 }
 

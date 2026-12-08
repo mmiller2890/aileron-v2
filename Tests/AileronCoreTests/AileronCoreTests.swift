@@ -57,6 +57,11 @@ private actor ControlledStreamHub {
 
     func count() -> Int { continuations.count }
 
+    func prompt(at index: Int) -> String? {
+        guard prompts.indices.contains(index) else { return nil }
+        return prompts[index]
+    }
+
     func yield(_ chunk: String, at index: Int) {
         guard continuations.indices.contains(index) else { return }
         continuations[index].yield(chunk)
@@ -1213,5 +1218,131 @@ final class AileronCoreTests: XCTestCase {
         XCTAssertTrue(engine.currentSession.exchanges[0].response.contains("returned an empty response"))
         XCTAssertTrue(engine.currentSession.exchanges[0].response.contains("Thinking"))
         XCTAssertEqual(engine.bannerNotice?.level, .warning)
+    }
+
+    @MainActor
+    func testShortQuestionLeadInStitchingAndStaleSessionNotice() async throws {
+        let hub = ControlledStreamHub()
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            aiStreamHandler: { _, _, _, _, messages in
+                let prompt = messages.last?.text ?? ""
+                return AsyncThrowingStream { continuation in
+                    Task {
+                        await hub.register(prompt: prompt, continuation: continuation)
+                    }
+                }
+            },
+            autoBootstrap: false
+        )
+
+        XCTAssertNil(engine.staleSessionNoticeIfNeeded())
+
+        engine.commitTranscribedTurn(
+            text: "You've got a user that can unlock their new MacBook with the recovery key.",
+            confidence: 0.96,
+            duration: 4.5,
+            source: .system
+        )
+        engine.commitTranscribedTurn(
+            text: "but not their old password.",
+            confidence: 0.95,
+            duration: 2.0,
+            source: .system
+        )
+        engine.commitTranscribedTurn(
+            text: "But what do you think you can do to get 'em moving forward on that one?",
+            confidence: 0.96,
+            duration: 3.5,
+            source: .system
+        )
+
+        for _ in 0..<40 where await hub.count() < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let streamCount = await hub.count()
+        XCTAssertEqual(streamCount, 1)
+        let sentPrompt = await hub.prompt(at: 0) ?? ""
+        XCTAssertTrue(sentPrompt.contains("recovery key"))
+        XCTAssertTrue(sentPrompt.contains("old password"))
+        XCTAssertTrue(sentPrompt.contains("moving forward on that one"))
+
+        await hub.yield("Unlock with the FileVault recovery key, reset the login password, and rotate the key via MDM.", at: 0)
+        await hub.finish(at: 0)
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let afterExchangeLead = TranscriptTurn(
+            sequence: engine.currentSession.turns.count + 1,
+            text: "Old setup from earlier in the call.",
+            speaker: "Interviewer",
+            isQuestion: false,
+            timestamp: Date().addingTimeInterval(-35),
+            source: .system
+        )
+        engine.currentSession.turns.append(afterExchangeLead)
+        let gapQuestion = TranscriptTurn(
+            sequence: engine.currentSession.turns.count + 1,
+            text: "What would you do on that one?",
+            speaker: "Interviewer",
+            isQuestion: true,
+            timestamp: Date(),
+            source: .system
+        )
+        engine.currentSession.turns.append(gapQuestion)
+        let gapPrompt = engine.buildAutoAnswerPrompt(for: gapQuestion)
+        XCTAssertEqual(gapPrompt, gapQuestion.text)
+
+        let postExchangeBeforeTurn = TranscriptTurn(
+            sequence: engine.currentSession.turns.count + 1,
+            text: "This came before the exchange.",
+            speaker: "Interviewer",
+            isQuestion: false,
+            timestamp: engine.currentSession.exchanges[0].timestamp.addingTimeInterval(-1),
+            source: .system
+        )
+        engine.currentSession.turns.append(postExchangeBeforeTurn)
+        let postExchangeQuestion = TranscriptTurn(
+            sequence: engine.currentSession.turns.count + 1,
+            text: "And how would you handle that?",
+            speaker: "Interviewer",
+            isQuestion: true,
+            timestamp: engine.currentSession.exchanges[0].timestamp.addingTimeInterval(2),
+            source: .system
+        )
+        engine.currentSession.turns.append(postExchangeQuestion)
+        XCTAssertEqual(engine.buildAutoAnswerPrompt(for: postExchangeQuestion), postExchangeQuestion.text)
+
+        engine.currentSession.updatedAt = Date()
+        XCTAssertNil(engine.staleSessionNoticeIfNeeded())
+
+        engine.currentSession.updatedAt = Date().addingTimeInterval(-45 * 60)
+        let staleNotice = engine.staleSessionNoticeIfNeeded()
+        XCTAssertEqual(staleNotice?.level, .info)
+        XCTAssertEqual(staleNotice?.suggestNewSession, true)
+    }
+
+    func testQuestionGateAskingYouAVChecksAndSelfMonologues() {
+        let askingYou = "So thought I'd just start off by asking you what you like doing other than IT, like in your off time"
+        XCTAssertTrue(QuestionGate.isLikelyQuestion(askingYou))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer(askingYou, confidence: 0.96))
+
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("All right, can you hear me okay?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Okay, good. Can you see me? No, you can't.", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("There we go. How's that?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Is my mic working?", confidence: 0.96))
+
+        let dellMonologue = "You know the Dells? Yeah, okay. Um yeah, no surprise to you then, huh? Um what else do we do? Uh"
+        XCTAssertFalse(QuestionGate.isLikelyQuestion(dellMonologue))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer(dellMonologue, confidence: 0.96))
+
+        let selfTalkMonologue = "I've got a few more things written down here on my sheet, let me scan through the rest of my notes for a second. Okay, what now? What do I do? Um what else have we got?"
+        XCTAssertFalse(QuestionGate.isLikelyQuestion(selfTalkMonologue))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer(selfTalkMonologue, confidence: 0.96))
+
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("What do you do when a Mac stops checking into Jamf?", confidence: 0.96))
     }
 }

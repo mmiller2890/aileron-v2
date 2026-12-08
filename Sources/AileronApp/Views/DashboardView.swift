@@ -251,6 +251,13 @@ private struct DashboardRootContent: View {
                 }
                 .buttonStyle(SoftButtonStyle(.subtle, compact: true))
             }
+            if notice.suggestNewSession {
+                Button("New Session") {
+                    engine.startNewSession()
+                    engine.dismissNotice()
+                }
+                .buttonStyle(SoftButtonStyle(.primary, compact: true))
+            }
             Button {
                 engine.dismissNotice()
             } label: {
