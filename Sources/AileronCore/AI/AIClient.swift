@@ -128,27 +128,54 @@ public enum AIClient {
                     if provider.requiresAPIKey && (apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
                         throw AIClientError.missingAPIKey(provider.displayName)
                     }
-                    let request = try buildRequest(
+                    let initialRequest = try buildRequest(
                         provider: provider,
                         config: config,
                         apiKey: apiKey,
                         systemPrompt: systemPrompt,
                         messages: messages
                     )
-                    let (bytes, response) = try await secureSession.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
+                    var (bytes, response) = try await secureSession.bytes(for: initialRequest)
+                    guard var http = response as? HTTPURLResponse else {
                         throw AIClientError.invalidResponse
                     }
-                    guard (200..<300).contains(http.statusCode) else {
+                    if !(200..<300).contains(http.statusCode) {
                         var errorBody = ""
                         for try await line in bytes.lines {
                             errorBody += line
                             if errorBody.count > 400 { break }
                         }
-                        throw AIClientError.httpError(
-                            statusCode: http.statusCode,
-                            message: errorBody.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: http.statusCode) : errorBody
-                        )
+                        if provider == .ollama && http.statusCode == 400 && errorBody.lowercased().contains("think") {
+                            let retryRequest = try buildRequest(
+                                provider: provider,
+                                config: config,
+                                apiKey: apiKey,
+                                systemPrompt: systemPrompt,
+                                messages: messages,
+                                omitThinkFlag: true
+                            )
+                            (bytes, response) = try await secureSession.bytes(for: retryRequest)
+                            guard let retryHttp = response as? HTTPURLResponse else {
+                                throw AIClientError.invalidResponse
+                            }
+                            http = retryHttp
+                            if !(200..<300).contains(http.statusCode) {
+                                var retryBody = ""
+                                for try await line in bytes.lines {
+                                    retryBody += line
+                                    if retryBody.count > 400 { break }
+                                }
+                                throw AIClientError.httpError(
+                                    statusCode: http.statusCode,
+                                    message: retryBody.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: http.statusCode) : retryBody
+                                )
+                            }
+                        } else {
+                            throw AIClientError.httpError(
+                                statusCode: http.statusCode,
+                                message: errorBody.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: http.statusCode) : errorBody
+                            )
+                        }
                     }
 
                     var streamedBytes = 0
@@ -300,9 +327,11 @@ public enum AIClient {
     ) async throws -> Int {
         let start = Date()
         var receivedAny = false
+        var pingConfig = config
+        pingConfig.enableThinking = false
         let stream = streamCompletion(
             provider: provider,
-            config: config,
+            config: pingConfig,
             apiKey: apiKey,
             systemPrompt: "Reply with OK.",
             messages: [AIChatMessage(role: .user, text: "Ping")]
@@ -324,7 +353,8 @@ public enum AIClient {
         config: ProviderSettings,
         apiKey: String?,
         systemPrompt: String,
-        messages: [AIChatMessage]
+        messages: [AIChatMessage],
+        omitThinkFlag: Bool = false
     ) throws -> URLRequest {
         let validModel = try validatedModelName(config.model, provider: provider)
         switch provider {
@@ -345,14 +375,16 @@ public enum AIClient {
                 }
                 wireMessages.append(obj)
             }
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "model": validModel,
                 "messages": wireMessages,
                 "stream": true,
-                "think": config.enableThinking,
                 "keep_alive": "10m",
                 "options": ["temperature": config.temperature]
             ]
+            if !omitThinkFlag {
+                payload["think"] = config.enableThinking
+            }
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             return request
 

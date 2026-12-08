@@ -248,6 +248,7 @@ public struct ProvidersAndSpeechView: View {
                         ))
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                        .help("Allows reasoning tokens before text appears (slower first-word latency; keep off for fastest live interviews)")
                     }
                 }
 

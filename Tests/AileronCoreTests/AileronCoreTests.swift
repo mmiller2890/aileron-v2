@@ -1156,6 +1156,62 @@ final class AileronCoreTests: XCTestCase {
         XCTAssertFalse(AIProviderKind.openAI.isEffectivelyLocal(model: "gpt-4.1-mini"))
 
         XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Never invent or guess specific tool"))
-        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Strictly honor any word or bullet cap"))
+        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Match answer depth to the question"))
+    }
+
+    func testElaborateQuickActionAndExpansionOverride() {
+        let topThree = QuickAction.defaults.prefix(3).map(\.label)
+        XCTAssertTrue(topThree.contains("Elaborate"))
+
+        XCTAssertTrue(PromptComposer.isElaborationRequest("elaborate"))
+        XCTAssertTrue(PromptComposer.isElaborationRequest("Can you go deeper on Jamf troubleshooting?"))
+        XCTAssertTrue(PromptComposer.isElaborationRequest("give me some scenarios of macbook issues"))
+        XCTAssertFalse(PromptComposer.isElaborationRequest("What is DHCP?"))
+
+        let profile = PrepProfile(
+            name: "L2 Support",
+            roleContext: "IT Support",
+            systemPrompt: "Keep default answers to 3 short bullets.",
+            backgroundNotes: ""
+        )
+        let defaultPrompt = PromptComposer.composeSystemPrompt(profile: profile, forCapturedSpeech: false, allowExpansion: false)
+        XCTAssertFalse(defaultPrompt.contains("Lift any short word or bullet cap"))
+
+        let expandedPrompt = PromptComposer.composeSystemPrompt(profile: profile, forCapturedSpeech: false, allowExpansion: true)
+        XCTAssertTrue(expandedPrompt.contains("Lift any short word or bullet cap"))
+    }
+
+    @MainActor
+    func testEmptyStreamResponseSurfacesWarningAndHuhTagFiltered() async throws {
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Gotta make a living, huh?"))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("It's a lot easier when it's in front of you, huh?"))
+        XCTAssertFalse(QuestionGate.isLikelyQuestion("Might as well jump right in, yeah?"))
+
+        var settings = AppSettings()
+        var ollamaCfg = settings.config(for: .ollama)
+        ollamaCfg.enableThinking = true
+        settings.setConfig(ollamaCfg, for: .ollama)
+
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: settings,
+            aiStreamHandler: { _, _, _, _, _ in
+                AsyncThrowingStream { continuation in
+                    continuation.finish()
+                }
+            },
+            autoBootstrap: false
+        )
+
+        engine.ask("What is DHCP?", usePendingScreenshot: false)
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(engine.currentSession.exchanges.count, 1)
+        XCTAssertTrue(engine.currentSession.exchanges[0].response.contains("returned an empty response"))
+        XCTAssertTrue(engine.currentSession.exchanges[0].response.contains("Thinking"))
+        XCTAssertEqual(engine.bannerNotice?.level, .warning)
     }
 }

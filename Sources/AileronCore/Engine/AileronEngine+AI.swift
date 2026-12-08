@@ -80,9 +80,11 @@ extension AileronEngine {
             pendingScreenshot = nil
         }
 
+        let allowExpansion = PromptComposer.isElaborationRequest(trimmed)
         let systemPrompt = PromptComposer.composeSystemPrompt(
             profile: activeProfile,
-            forCapturedSpeech: isCapturedSpeech
+            forCapturedSpeech: isCapturedSpeech,
+            allowExpansion: allowExpansion
         )
         let messages = PromptComposer.composeMessages(
             userPrompt: trimmed,
@@ -129,6 +131,16 @@ extension AileronEngine {
                     }
                 }
                 if let idx = self.currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
+                    if !Task.isCancelled && self.currentSession.exchanges[idx].response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let hint = provider == .ollama && config.enableThinking
+                            ? "Try turning Thinking off in Models for faster, reliable live replies."
+                            : "Try asking again or switching models in Models."
+                        self.currentSession.exchanges[idx].response = "_Error: \(config.model) returned an empty response. \(hint)_"
+                        self.bannerNotice = EngineNotice(
+                            level: .warning,
+                            message: "\(config.model) returned an empty response. \(hint)"
+                        )
+                    }
                     self.currentSession.exchanges[idx].latencyMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                     self.currentSession.updatedAt = Date()
                     self.persistExchangeIncrementally(self.currentSession.exchanges[idx])

@@ -227,10 +227,16 @@ public struct QuickAction: Identifiable, Hashable, Codable, Sendable {
 
     public static let defaults: [QuickAction] = [
         QuickAction(
-            id: UUID(uuidString: "B1000000-0000-4000-8000-000000000001")!,
-            label: "Summarize",
-            instruction: "Give a crisp 3-bullet summary of the conversation so far and the current question or topic on the table.",
-            iconName: "text.alignleft"
+            id: UUID(uuidString: "B1000000-0000-4000-8000-000000000005")!,
+            label: "Elaborate",
+            instruction: "Elaborate deeply on the last answer (lift any short word or bullet cap): add concrete step-by-step reasoning, specific commands or logs to inspect and what each proves, key edge cases, and a grounded example I can use if probed further.",
+            iconName: "arrow.up.left.and.arrow.down.right"
+        ),
+        QuickAction(
+            id: UUID(uuidString: "B1000000-0000-4000-8000-000000000003")!,
+            label: "Sharper Answer",
+            instruction: "Tighten my last answer into a punchier 20-second spoken version with stronger concrete detail.",
+            iconName: "bolt.fill"
         ),
         QuickAction(
             id: UUID(uuidString: "B1000000-0000-4000-8000-000000000002")!,
@@ -239,10 +245,10 @@ public struct QuickAction: Identifiable, Hashable, Codable, Sendable {
             iconName: "sparkles"
         ),
         QuickAction(
-            id: UUID(uuidString: "B1000000-0000-4000-8000-000000000003")!,
-            label: "Sharper Answer",
-            instruction: "Tighten my last answer into a punchier 20-second spoken version with stronger concrete detail.",
-            iconName: "bolt.fill"
+            id: UUID(uuidString: "B1000000-0000-4000-8000-000000000001")!,
+            label: "Summarize",
+            instruction: "Give a crisp 3-bullet summary of the conversation so far and the current question or topic on the table.",
+            iconName: "text.alignleft"
         ),
         QuickAction(
             id: UUID(uuidString: "B1000000-0000-4000-8000-000000000004")!,

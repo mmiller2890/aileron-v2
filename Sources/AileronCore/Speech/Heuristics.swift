@@ -61,7 +61,7 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let rhetoricalTagQuestionPattern = try! NSRegularExpression(
-        pattern: "(?:,|\\s)+(?:right|okay|ok|you know|isn['’]t it|aren['’]t they|wouldn['’]t you|don['’]t you|doesn['’]t it|how about that|does that make sense)\\?",
+        pattern: "(?:,|\\s)+(?:right|okay|ok|huh|yeah|you know|isn['’]t it|aren['’]t they|wouldn['’]t you|don['’]t you|doesn['’]t it|how about that|does that make sense)\\?",
         options: [.caseInsensitive]
     )
     private static let selfDirectedRhetoricalPattern = try! NSRegularExpression(
