@@ -237,7 +237,11 @@ public struct SettingsPanelView: View {
                 Divider().overlay(theme.borderSubtle).padding(.leading, 16)
                 toggleRow(
                     title: "Include My Mic in Transcript",
-                    subtitle: "Capture your own answers locally as \"You\" for full context (never auto-answered)",
+                    subtitle: engine.settings.activeProvider.isEffectivelyLocal(
+                        model: engine.settings.config(for: engine.settings.activeProvider).model
+                    )
+                        ? "Transcribe your answers locally as \"You\" and include them in AI context (never auto-answered)"
+                        : "Transcribe your answers locally as \"You\" and include them in AI context (text is sent to your cloud AI model; never auto-answered)",
                     binding: Binding(
                         get: { engine.settings.includeMicInContext },
                         set: { engine.settings.includeMicInContext = $0; engine.saveSettings() }

@@ -98,17 +98,36 @@ public struct ProviderSettings: Codable, Equatable, Sendable {
     public var model: String
     public var temperature: Double
     public var enableThinking: Bool
+    public var maxOutputTokens: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case baseURL
+        case model
+        case temperature
+        case enableThinking
+    }
 
     public init(
         baseURL: String,
         model: String,
         temperature: Double = 0.4,
-        enableThinking: Bool = false
+        enableThinking: Bool = false,
+        maxOutputTokens: Int? = nil
     ) {
         self.baseURL = baseURL
         self.model = model
         self.temperature = temperature
         self.enableThinking = enableThinking
+        self.maxOutputTokens = maxOutputTokens
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.baseURL = try container.decode(String.self, forKey: .baseURL)
+        self.model = try container.decode(String.self, forKey: .model)
+        self.temperature = try container.decodeIfPresent(Double.self, forKey: .temperature) ?? 0.4
+        self.enableThinking = try container.decodeIfPresent(Bool.self, forKey: .enableThinking) ?? false
+        self.maxOutputTokens = nil
     }
 
     public static func defaultFor(_ kind: AIProviderKind) -> ProviderSettings {

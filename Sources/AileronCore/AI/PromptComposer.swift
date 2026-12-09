@@ -33,8 +33,8 @@ public enum PromptComposer {
 
     public static let elaborationOverrideRules =
         "Override for this turn: the user explicitly asked to elaborate, go deeper, or cover multiple scenarios. " +
-        "Lift any short word or bullet cap above and expand with concrete step-by-step reasoning, exact commands or logs to check and what each result proves, real edge cases, and a grounded example. " +
-        "Keep it cleanly scannable using numbered steps or compact grouped bullets (~180-280 words) — never a dense wall of prose, and never simply repeat the previous 3-4 short bullets."
+        "Expand with concrete step-by-step reasoning, exact commands or logs to check and what each result proves, real edge cases, and a grounded example. " +
+        "Keep it cleanly scannable in 4-6 compact numbered steps or grouped bullets and stop cleanly at 180-250 words maximum — never write a long essay or multi-page runbook, and never simply repeat the previous 3-4 short bullets."
 
     private static let elaborationRequestPattern = try! NSRegularExpression(
         pattern: "\\b(?:elaborate|go deeper|more detail(?:s)?|expand on|in depth|deep dive|step[-\\s]by[-\\s]step|give me (?:some |more )?(?:scenarios|examples)|more examples|walk (?:me )?through in detail|break (?:that |it )?down)\\b",

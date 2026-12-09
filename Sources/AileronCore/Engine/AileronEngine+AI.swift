@@ -80,7 +80,11 @@ extension AileronEngine {
             pendingScreenshot = nil
         }
 
-        let allowExpansion = PromptComposer.isElaborationRequest(trimmed)
+        let allowExpansion = !isCapturedSpeech && PromptComposer.isElaborationRequest(trimmed)
+        var requestConfig = config
+        if !requestConfig.enableThinking {
+            requestConfig.maxOutputTokens = allowExpansion ? 750 : 500
+        }
         let systemPrompt = PromptComposer.composeSystemPrompt(
             profile: activeProfile,
             forCapturedSpeech: isCapturedSpeech,
@@ -123,7 +127,7 @@ extension AileronEngine {
         aiTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let stream = streamer(provider, config, apiKey, systemPrompt, messages)
+                let stream = streamer(provider, requestConfig, apiKey, systemPrompt, messages)
                 for try await chunk in stream {
                     if Task.isCancelled || self.streamingExchangeId != exchangeId { break }
                     if let idx = self.currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {

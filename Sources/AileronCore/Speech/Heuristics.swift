@@ -43,6 +43,7 @@ public enum QuestionGate {
     public static let minAutoAnswerConfidence: Float = 0.70
     private static let longMonologueWordThreshold: Int = 65
     private static let monologueTrailingWords: Int = 55
+    private static let monologueOpeningWords: Int = 25
 
     private static let trivialQuestionPattern = try! NSRegularExpression(
         pattern: "^(?:oh[,\\s]+|well[,\\s]+|um[,\\s]+|uh[,\\s]+|wait[,\\s]+|so[,\\s]+)*(?:what|huh|really|right|yeah|yes|no|okay|ok|sure|sorry|pardon|excuse me|you know|isn't it|aren't they|don't you|didn't it)\\?*$",
@@ -53,7 +54,7 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let smallTalkGreetingPattern = try! NSRegularExpression(
-        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good|there we go)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me(?:\\s+(?:okay|ok|now|alright|clearly|fine))?|can you see me(?:\\s+(?:okay|ok|now|alright|yet))?(?:[?.!\\s]+no[,\\s]+you can['’]t\\.?)?|how['’]s that|is my (?:mic|audio|camera|video|screen) working|how you liking it(?:\\s+so far)?)[?!.,\\s]*$",
+        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks for joining(?:\\s+us)?|thank you for joining(?:\\s+us)?|thanks for your time|thank you for your time|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good|there we go)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me(?:\\s+(?:okay|ok|now|alright|clearly|fine))?|can you see me(?:\\s+(?:okay|ok|now|alright|yet))?(?:[?.!\\s]+no[,\\s]+you can['’]t\\.?)?|how['’]s that|is my (?:mic|audio|camera|video|screen) working|how you liking it|how do you like it)(?:\\s+(?:so far|today|tonight|this morning|this afternoon|this evening))*[?!.,\\s]*$",
         options: [.caseInsensitive]
     )
     private static let farewellPattern = try! NSRegularExpression(
@@ -61,7 +62,19 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let rhetoricalTagQuestionPattern = try! NSRegularExpression(
-        pattern: "(?:,|\\s)+(?:right|okay|ok|huh|yeah|you know|isn['’]t it|aren['’]t they|wouldn['’]t you|don['’]t you|doesn['’]t it|how about that|does that make sense)\\?",
+        pattern: "(?:,|\\s)+(?:right|correct|okay|ok|huh|yeah|you know|isn['’]t it|aren['’]t they|wouldn['’]t you|don['’]t you|doesn['’]t it|how about that|does that make sense)\\?",
+        options: [.caseInsensitive]
+    )
+    private static let trailingRightCheckPattern = try! NSRegularExpression(
+        pattern: "(?:,|\\s)+(?:right|correct)\\?\\s*$",
+        options: [.caseInsensitive]
+    )
+    private static let candidateConfirmationPredicatePattern = try! NSRegularExpression(
+        pattern: "\\b(?:you(?:['’]ve|\\s+have)\\s+(?:ever\\s+|also\\s+|already\\s+|mostly\\s+|mainly\\s+)?(?:used|worked|managed|supported|handled|configured|administered|deployed|built|done|dealt|touched|had\\s+experience|experience)|you(?:['’]ve|\\s+have)\\s+got\\b[^.?!]{0,36}\\b(?:experience|exposure|background|hands[\\-\\s]on|knowledge)|you(?:['’]re|\\s+are)\\s+(?:pretty\\s+|fairly\\s+|very\\s+)?(?:comfortable|familiar|experienced|proficient|fluent|used\\s+to|good)\\s+with|you\\s+(?:also\\s+|already\\s+|regularly\\s+|currently\\s+)?(?:use|support|manage|handle|administer|configure|have\\s+experience|worked\\s+with)|you\\s+know\\s+(?!how\\s+(?!to\\b)|what\\b|why\\b|when\\b|where\\b|that\\b|this\\b|it\\b|they\\b|we\\b|i\\b|sometimes\\b|actually\\b|my\\b|our\\b|the\\s+drill\\b)[a-z0-9]|you\\s+did\\s+(?:[a-z0-9'\\-]+\\s+){0,4}(?:at|for|with|in|support|desk|admin|work|it|engineering|ops|operations)\\b)",
+        options: [.caseInsensitive]
+    )
+    private static let openingStrongPromptPattern = try! NSRegularExpression(
+        pattern: "\\b(?:tell\\s+me\\s+(?:a\\s+little\\s+)?(?:more\\s+)?(?:about|what|how|why)|walk\\s+me\\s+through|talk\\s+me\\s+through|describe\\s+(?:a\\s+time|how)|give\\s+me\\s+an\\s+example\\s+(?:of|where|when)|how\\s+would\\s+you|what\\s+would\\s+you)\\b",
         options: [.caseInsensitive]
     )
     private static let selfDirectedRhetoricalPattern = try! NSRegularExpression(
@@ -115,10 +128,49 @@ public enum QuestionGate {
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func focusWindow(for text: String) -> String {
+    private static func isCandidateConfirmationCheck(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..., in: text)
+        guard let tagMatch = trailingRightCheckPattern.firstMatch(in: text, range: range),
+              let tagRange = Range(tagMatch.range, in: text) else {
+            return false
+        }
+        let beforeTag = String(text[..<tagRange.lowerBound])
+        let lastSentence: String
+        if let boundary = beforeTag.lastIndex(where: { ".!?".contains($0) }) {
+            lastSentence = String(beforeTag[beforeTag.index(after: boundary)...])
+        } else {
+            lastSentence = beforeTag
+        }
+        let clause = lastSentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clause.isEmpty, wordCount(clause) <= 20 else { return false }
+        let clauseRange = NSRange(clause.startIndex..., in: clause)
+        return candidateConfirmationPredicatePattern.firstMatch(in: clause, range: clauseRange) != nil
+    }
+
+    private static func focusWindow(for text: String) -> (text: String, startsAtSentenceBoundary: Bool) {
         let words = text.split { $0.isWhitespace || $0.isNewline }
-        guard words.count > longMonologueWordThreshold else { return text }
-        return words.suffix(monologueTrailingWords).joined(separator: " ")
+        guard words.count > longMonologueWordThreshold else {
+            return (text, true)
+        }
+        let tail = Array(words.suffix(monologueTrailingWords))
+        let scanLimit = min(15, max(0, tail.count - 5))
+        for idx in 0..<scanLimit {
+            if let lastChar = tail[idx].last, ".!?".contains(lastChar) {
+                let snapped = tail[(idx + 1)...].joined(separator: " ")
+                if !snapped.isEmpty {
+                    return (snapped, true)
+                }
+            }
+        }
+        return (tail.joined(separator: " "), false)
+    }
+
+    private static func hasStrongOpeningPrompt(_ text: String) -> Bool {
+        let words = text.split { $0.isWhitespace || $0.isNewline }
+        guard words.count > longMonologueWordThreshold else { return false }
+        let opening = words.prefix(monologueOpeningWords).joined(separator: " ")
+        let range = NSRange(opening.startIndex..., in: opening)
+        return openingStrongPromptPattern.firstMatch(in: opening, range: range) != nil
     }
 
     public static func isLikelyQuestion(_ text: String) -> Bool {
@@ -132,8 +184,15 @@ public enum QuestionGate {
             return false
         }
 
-        let focused = focusWindow(for: trimmed)
-        let stripped = stripRhetoricalPatterns(focused)
+        if hasStrongOpeningPrompt(trimmed) {
+            return true
+        }
+
+        let window = focusWindow(for: trimmed)
+        if isCandidateConfirmationCheck(window.text) {
+            return true
+        }
+        let stripped = stripRhetoricalPatterns(window.text)
         guard !stripped.isEmpty else { return false }
         let strippedRange = NSRange(stripped.startIndex..., in: stripped)
 
@@ -146,14 +205,16 @@ public enum QuestionGate {
         if questionMarkPattern.firstMatch(in: stripped, range: strippedRange) != nil {
             return true
         }
-        if leadingPromptPattern.firstMatch(in: stripped, range: strippedRange) != nil {
-            return true
-        }
-        if leadingWhQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
-            return true
-        }
-        if leadingAuxiliaryQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
-            return true
+        if window.startsAtSentenceBoundary {
+            if leadingPromptPattern.firstMatch(in: stripped, range: strippedRange) != nil {
+                return true
+            }
+            if leadingWhQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
+                return true
+            }
+            if leadingAuxiliaryQuestionPattern.firstMatch(in: stripped, range: strippedRange) != nil {
+                return true
+            }
         }
         return embeddedPattern.firstMatch(in: stripped, range: strippedRange) != nil
     }
@@ -205,7 +266,7 @@ public enum TranscriptEchoFilter {
             guard remoteNorms.count >= 2 else { continue }
 
             let remoteSet = Set(remoteNorms)
-            if micNorms.count >= 2 && micNorms.count <= remoteNorms.count + 4 {
+            if micNorms.count >= 3 && micNorms.count <= remoteNorms.count + 4 {
                 let hits = micNorms.filter { remoteSet.contains($0) }.count
                 if Double(hits) / Double(micNorms.count) >= 0.80 && containsSubsequenceOverlap(micNorms, in: remoteNorms) {
                     return ""

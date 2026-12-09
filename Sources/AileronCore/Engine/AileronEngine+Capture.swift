@@ -746,16 +746,20 @@ extension AileronEngine {
         }
     }
 
-    internal func staleSessionNoticeIfNeeded(now: Date = Date(), staleMinutes: Double = 30) -> EngineNotice? {
+    internal func staleSessionNoticeIfNeeded(now: Date = Date(), staleMinutes: Double = 15) -> EngineNotice? {
         guard !currentSession.turns.isEmpty || !currentSession.exchanges.isEmpty else {
             return nil
         }
-        guard now.timeIntervalSince(currentSession.updatedAt) >= staleMinutes * 60 else {
+        let isTypedOnlyPractice = currentSession.turns.isEmpty && !currentSession.exchanges.isEmpty
+        let isIdle = now.timeIntervalSince(currentSession.updatedAt) >= staleMinutes * 60
+        guard isTypedOnlyPractice || isIdle else {
             return nil
         }
         return EngineNotice(
             level: .info,
-            message: "Continuing an earlier session — start fresh to keep prior practice out of context.",
+            message: isTypedOnlyPractice
+                ? "This session has earlier typed practice — start fresh before listening to a live call."
+                : "Continuing an earlier session — start fresh to keep prior practice out of context.",
             suggestNewSession: true
         )
     }

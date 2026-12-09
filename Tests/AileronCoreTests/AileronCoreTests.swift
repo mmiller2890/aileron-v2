@@ -1180,10 +1180,10 @@ final class AileronCoreTests: XCTestCase {
             backgroundNotes: ""
         )
         let defaultPrompt = PromptComposer.composeSystemPrompt(profile: profile, forCapturedSpeech: false, allowExpansion: false)
-        XCTAssertFalse(defaultPrompt.contains("Lift any short word or bullet cap"))
+        XCTAssertFalse(defaultPrompt.contains("180-250 words maximum"))
 
         let expandedPrompt = PromptComposer.composeSystemPrompt(profile: profile, forCapturedSpeech: false, allowExpansion: true)
-        XCTAssertTrue(expandedPrompt.contains("Lift any short word or bullet cap"))
+        XCTAssertTrue(expandedPrompt.contains("180-250 words maximum"))
     }
 
     @MainActor
@@ -1344,5 +1344,115 @@ final class AileronCoreTests: XCTestCase {
         XCTAssertFalse(QuestionGate.shouldAutoAnswer(selfTalkMonologue, confidence: 0.96))
 
         XCTAssertTrue(QuestionGate.shouldAutoAnswer("What do you do when a Mac stops checking into Jamf?", confidence: 0.96))
+    }
+
+    func testQuestionGateOpeningWindowSentenceSnapRightChecksAndShortEchoGuard() {
+        let frontLoadedSetup =
+            "Walk me through how you would set up a new hire laptop. So for context, we have a mix of Macs and Windows machines across three regional offices, " +
+            "some users work remotely from home on consumer routers while others sit on campus Wi-Fi, our security team mandates full-disk encryption and endpoint " +
+            "protection before day one, and HR usually sends over onboarding tickets about a week before the start date with department software lists attached."
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer(frontLoadedSetup, confidence: 0.96))
+
+        let frontLoadedBehavioral =
+            "Tell me about a time you dealt with a difficult user. And it does not have to be at Meta or any single company, it can be from healthcare or " +
+            "financial services or remote support, just somewhere stakes were high and the person was stressed about missing a deadline while you still had " +
+            "to keep policies intact and get them working again without escalating unnecessarily to leadership."
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer(frontLoadedBehavioral, confidence: 0.96))
+
+        let selfAnsweredOpening =
+            "What applications do we support? So there's GlobalProtect for VPN, Microsoft Teams for messaging, Slack for engineering channels, Jira for " +
+            "tracking projects, Okta for single sign-on across our SaaS tools, and Zoom Rooms in every conference room across the building so staff can " +
+            "join client meetings without cables or dongles during busy afternoons."
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer(selfAnsweredOpening, confidence: 0.96))
+
+        let dec1Turn27 =
+            "Literally. So we do have one other um I have one other IT admin who is in our India office. Um so with that, it's a total of three people. " +
+            "Um, but here it is just right now, it's pretty much just me um we uh have we had an intern for the past number of months um an IT intern who did great and um he is actually"
+        XCTAssertFalse(QuestionGate.isLikelyQuestion(dec1Turn27))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer(dec1Turn27, confidence: 0.96))
+
+        let unpunctuatedFragment =
+            "uh hang on real quick because i want to dive into our regional support team who is handling tickets across the building while we bring on extra " +
+            "contractors for the hardware refresh and coordinate shipping labels with the warehouse team and track loaner laptops and docking stations and " +
+            "monitors across every floor during the upcoming office expansion project next quarter for everyone here"
+        XCTAssertFalse(QuestionGate.isLikelyQuestion(unpunctuatedFragment))
+
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("And you have used Okta before, right?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("You are comfortable with Active Directory, right?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("You know Jamf, right?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("You've got Intune experience, right?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("You did help desk at Novant, right?", confidence: 0.96))
+
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Yes. Much better than no humidity. No bugs. Okay. I know you were tripping when you didn't see bugs, right?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Yeah, but you were getting snow back home, right?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Some of the other applications that we support across the board, Microsoft Teams, of course, right?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Oh gotta okay, yeah, you're probably at work, huh?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("You know how users are, right?", confidence: 0.96))
+
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Thanks for joining, how are you doing today?", confidence: 0.96))
+        XCTAssertFalse(QuestionGate.shouldAutoAnswer("Uh well how do you like it?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("How do you fix it?", confidence: 0.96))
+        XCTAssertTrue(QuestionGate.isLikelyQuestion("What broke there?"))
+        XCTAssertTrue(QuestionGate.shouldAutoAnswer("What broke over there?", confidence: 0.96))
+
+        XCTAssertEqual(
+            TranscriptEchoFilter.stripEcho(micText: "Yeah, Jamf.", recentRemoteTexts: ["Yeah, do you use Jamf?"]),
+            "Yeah, Jamf."
+        )
+    }
+
+    @MainActor
+    func testElaborateGatedToManualRequestsAndTypedOnlyStaleNotice() async throws {
+        let captureLock = OSAllocatedUnfairLock(initialState: [(system: String, maxTokens: Int?)]())
+        let engine = AileronEngine(
+            keychain: CountingSecretStore(),
+            databasePath: ":memory:",
+            initialSettings: AppSettings(),
+            aiStreamHandler: { _, config, _, systemPrompt, _ in
+                captureLock.withLock { $0.append((systemPrompt, config.maxOutputTokens)) }
+                return AsyncThrowingStream { continuation in
+                    continuation.yield("Concise spoken answer.")
+                    continuation.finish()
+                }
+            },
+            autoBootstrap: false
+        )
+
+        engine.ask("What is DHCP?", usePendingScreenshot: false, isCapturedSpeech: false)
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        engine.currentSession.updatedAt = Date().addingTimeInterval(-5 * 60)
+        let typedOnlyNotice = engine.staleSessionNoticeIfNeeded()
+        XCTAssertEqual(typedOnlyNotice?.suggestNewSession, true)
+
+        engine.runQuickAction(QuickAction.defaults[0])
+        for _ in 0..<40 where engine.isStreamingAI {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        engine.commitTranscribedTurn(
+            text: "Walk me through step by step how you troubleshoot a failing DNS lookup.",
+            confidence: 0.96,
+            duration: 5.0,
+            source: .system
+        )
+        for _ in 0..<40 where engine.isStreamingAI || captureLock.withLock({ $0.count }) < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        engine.currentSession.updatedAt = Date().addingTimeInterval(-2 * 60)
+        XCTAssertNil(engine.staleSessionNoticeIfNeeded())
+        engine.currentSession.updatedAt = Date().addingTimeInterval(-20 * 60)
+        XCTAssertEqual(engine.staleSessionNoticeIfNeeded()?.suggestNewSession, true)
+
+        let captured = captureLock.withLock { $0 }
+        XCTAssertEqual(captured.count, 3)
+        XCTAssertFalse(captured[0].system.contains("180-250 words maximum"))
+        XCTAssertEqual(captured[0].maxTokens, 500)
+        XCTAssertTrue(captured[1].system.contains("180-250 words maximum"))
+        XCTAssertEqual(captured[1].maxTokens, 750)
+        XCTAssertFalse(captured[2].system.contains("180-250 words maximum"))
+        XCTAssertEqual(captured[2].maxTokens, 500)
     }
 }

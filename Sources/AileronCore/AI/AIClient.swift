@@ -375,12 +375,16 @@ public enum AIClient {
                 }
                 wireMessages.append(obj)
             }
+            var options: [String: Any] = ["temperature": config.temperature]
+            if let maxTokens = config.maxOutputTokens, !config.enableThinking {
+                options["num_predict"] = maxTokens
+            }
             var payload: [String: Any] = [
                 "model": validModel,
                 "messages": wireMessages,
                 "stream": true,
                 "keep_alive": "10m",
-                "options": ["temperature": config.temperature]
+                "options": options
             ]
             if !omitThinkFlag {
                 payload["think"] = config.enableThinking
@@ -415,12 +419,22 @@ public enum AIClient {
                     wireMessages.append(["role": msg.role.rawValue, "content": msg.text])
                 }
             }
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "model": validModel,
                 "messages": wireMessages,
                 "temperature": config.temperature,
                 "stream": true
             ]
+            if let maxTokens = config.maxOutputTokens, !config.enableThinking {
+                let lowerModel = validModel.lowercased()
+                let usesCompletionTokens = provider == .openAI && (
+                    lowerModel.hasPrefix("o1") ||
+                    lowerModel.hasPrefix("o3") ||
+                    lowerModel.hasPrefix("o4") ||
+                    lowerModel.hasPrefix("gpt-5")
+                )
+                payload[usesCompletionTokens ? "max_completion_tokens" : "max_tokens"] = maxTokens
+            }
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             return request
 
@@ -457,7 +471,7 @@ public enum AIClient {
             }
             var payload: [String: Any] = [
                 "model": validModel,
-                "max_tokens": 2048,
+                "max_tokens": config.enableThinking ? 2048 : (config.maxOutputTokens ?? 2048),
                 "temperature": config.temperature,
                 "stream": true,
                 "messages": wireMessages
@@ -494,9 +508,17 @@ public enum AIClient {
                 }
                 contents.append(["role": role, "parts": parts])
             }
+            var generationConfig: [String: Any] = ["temperature": config.temperature]
+            let lowerGeminiModel = validModel.lowercased()
+            if let maxTokens = config.maxOutputTokens,
+               !config.enableThinking,
+               !lowerGeminiModel.contains("2.5"),
+               !lowerGeminiModel.contains("thinking") {
+                generationConfig["maxOutputTokens"] = maxTokens
+            }
             var payload: [String: Any] = [
                 "contents": contents,
-                "generationConfig": ["temperature": config.temperature]
+                "generationConfig": generationConfig
             ]
             if !systemPrompt.isEmpty {
                 payload["system_instruction"] = ["parts": [["text": systemPrompt]]]

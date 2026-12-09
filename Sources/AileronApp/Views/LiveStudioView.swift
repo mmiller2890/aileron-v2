@@ -323,7 +323,13 @@ public struct LiveStudioView: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
                 .background(Capsule().fill(theme.danger.opacity(0.16)))
-                .help("Capturing your microphone locally as \"You\" for conversation context")
+                .help(
+                    engine.settings.activeProvider.isEffectivelyLocal(
+                        model: engine.settings.config(for: engine.settings.activeProvider).model
+                    )
+                        ? "Your mic is transcribed locally as \"You\" and included in AI context"
+                        : "Your mic is transcribed locally as \"You\" and included in AI context (sent to cloud model)"
+                )
             }
             if engine.telemetry.isCapturing {
                 Text(engine.telemetry.activeDeviceName)
