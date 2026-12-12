@@ -1160,7 +1160,7 @@ final class AileronCoreTests: XCTestCase {
         XCTAssertEqual(AIProviderKind.ollama.effectiveDisplayName(model: "mimo-v2.6-flash:cloud"), "Ollama (Cloud)")
         XCTAssertFalse(AIProviderKind.openAI.isEffectivelyLocal(model: "gpt-4.1-mini"))
 
-        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Never invent or guess specific tool"))
+        XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Anchor answers in the user's prep notes"))
         XCTAssertTrue(PromptComposer.captureAnswerRules.contains("Match answer depth to the question"))
     }
 

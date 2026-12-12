@@ -242,7 +242,7 @@ final class LiveReliabilityTests: XCTestCase {
         let manual = PromptComposer.composeSystemPrompt(profile: nil, forCapturedSpeech: false, allowExpansion: true)
         XCTAssertFalse(manual.contains("80-110 words"))
         XCTAssertTrue(manual.contains("180-250 words"))
-        XCTAssertTrue(manual.contains("never invent a fake past incident"))
+        XCTAssertTrue(manual.contains("realistic first-person example"))
     }
 
     func testConversationalQuestionsReportedSpeechAndSelfAnsweredChecks() {

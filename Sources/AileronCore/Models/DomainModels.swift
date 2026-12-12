@@ -229,7 +229,7 @@ public struct QuickAction: Identifiable, Hashable, Codable, Sendable {
         QuickAction(
             id: UUID(uuidString: "B1000000-0000-4000-8000-000000000005")!,
             label: "Elaborate",
-            instruction: "Elaborate on the last answer in 180-250 words max (4-6 compact numbered steps): add concrete reasoning, exact commands or logs to inspect and what each proves, key edge cases, and an example grounded strictly in my prep notes without inventing past incidents — stop cleanly without writing an essay.",
+            instruction: "Elaborate on the last answer in 180-250 words max (4-6 compact numbered steps): add concrete reasoning, exact commands or logs to inspect and what each proves, key edge cases, and one realistic first-person example aligned with my background — stop cleanly without writing an essay.",
             iconName: "arrow.up.left.and.arrow.down.right"
         ),
         QuickAction(

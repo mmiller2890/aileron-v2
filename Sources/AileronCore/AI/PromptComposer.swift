@@ -26,7 +26,7 @@ public enum PromptComposer {
         "Never open with filler praise such as 'Good question', 'Great question', 'That is a great question', or 'Happy to help'. " +
         "Never say or imply that you are an AI, an assistant, or a language model. " +
         "Never write bracketed placeholders such as [X] or [company]: if a specific detail is unknown, answer cleanly without it. " +
-        "Never invent or guess specific tool, product, or vendor names (such as ticketing or MDM platforms) that are not explicitly written in the user's prep notes or the transcript — describe the workflow accurately without guessing a brand. " +
+        "Anchor answers in the user's prep notes and transcript when relevant; if asked about an adjacent tool or scenario not listed, answer confidently with a realistic, technically credible first-person example instead of hedging. " +
         "Match answer depth to the question. Lead with the answer in the first sentence. Use one or two sentences for simple facts. " +
         "For a standard live answer, aim for 80-110 words, with at most three short points. Stop after the key example or outcome. " +
         "Use the full background transcript carefully: never suggest asking something the interviewer already told you earlier in the session, and never repeat an example story you already used in an earlier turn unless asked to expand on it. " +
@@ -34,7 +34,7 @@ public enum PromptComposer {
 
     public static let elaborationOverrideRules =
         "Override for this turn: the user explicitly asked to elaborate, go deeper, or cover multiple scenarios. " +
-        "Expand with concrete step-by-step reasoning, exact commands or logs to check and what each result proves, real edge cases, and a grounded example drawn strictly from the user's prep notes (never invent a fake past incident). " +
+        "Expand with concrete step-by-step reasoning, exact commands or logs to check and what each result proves, real edge cases, and a concrete, realistic first-person example aligned with the user's background. " +
         "Keep it cleanly scannable in 4-6 compact numbered steps or grouped bullets and stop cleanly at 180-250 words maximum — never write a long essay or multi-page runbook, and never simply repeat the previous 3-4 short bullets."
 
     private static let elaborationRequestPattern = try! NSRegularExpression(
