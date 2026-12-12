@@ -54,7 +54,12 @@ public enum QuestionGate {
         options: [.caseInsensitive]
     )
     private static let smallTalkGreetingPattern = try! NSRegularExpression(
-        pattern: "^(?:(?:hi|hey|hello|good morning|good afternoon|good evening|sorry|thanks for joining(?:\\s+us)?|thank you for joining(?:\\s+us)?|thanks for your time|thank you for your time|thanks|thank you|oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good|there we go)[,\\s.!]*)*(?:how are(?:\\s+how are)?\\s+you(?:\\s+(?:doing|feeling))?|how['’]s it going|how have you been|are you feeling better|can you hear me(?:\\s+(?:okay|ok|now|alright|clearly|fine))?|can you see me(?:\\s+(?:okay|ok|now|alright|yet))?(?:[?.!\\s]+no[,\\s]+you can['’]t\\.?)?|how['’]s that|is my (?:mic|audio|camera|video|screen) working|how you liking it|how do you like it)(?:\\s+(?:so far|today|tonight|this morning|this afternoon|this evening))*[?!.,\\s]*$",
+        pattern: #"^(?:(?:(?:hi|hey|hello)(?:[,\s]+[\p{L}'’\-]{1,24})?|awesome|good morning|good afternoon|good evening|sorry|"# +
+            #"thanks for joining(?:\s+us)?|thank you for joining(?:\s+us)?|thanks for your time|thank you for your time|thanks|thank you|"# +
+            #"oh|okay|ok|well|um|uh|yeah|yes|alright|all right|good|there we go)[,\s.!]*)*(?:how are(?:\s+how are)?\s+you(?:\s+(?:doing|feeling))?|"# +
+            #"how['’]s it going|how have you been|are you feeling better|can you hear me(?:\s+(?:okay|ok|now|alright|clearly|fine))?|"# +
+            #"can you see me(?:\s+(?:okay|ok|now|alright|yet))?(?:[?.!\s]+no[,\s]+you can['’]t\.?)?|how['’]s that|"# +
+            #"is my (?:mic|audio|camera|video|screen) working|how you liking it|how do you like it)(?:\s+(?:so far|today|tonight|this morning|this afternoon|this evening))*[?!.,\s]*$"#,
         options: [.caseInsensitive]
     )
     private static let farewellPattern = try! NSRegularExpression(
@@ -77,8 +82,28 @@ public enum QuestionGate {
         pattern: "\\b(?:tell\\s+me\\s+(?:a\\s+little\\s+)?(?:more\\s+)?(?:about|what|how|why)|walk\\s+me\\s+through|talk\\s+me\\s+through|describe\\s+(?:a\\s+time|how)|give\\s+me\\s+an\\s+example\\s+(?:of|where|when)|how\\s+would\\s+you|what\\s+would\\s+you)\\b",
         options: [.caseInsensitive]
     )
+    private static let conversationalPromptPattern = try! NSRegularExpression(
+        pattern: #"\b(?:(?:would|['’]d)\s+love\s+to\s+hear\s+(?:(?:more\s+)?about|what|how|why|(?:like\s+)?an?\s+example)|"# +
+            #"walk\s+(?:me|us|as)\s+(?:like\s+)?through|tell\s+me,?\s+[\p{L}'’\-]{1,24},\s+(?:about|what|how|why))\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let reportedSpeechQuestionPattern = try! NSRegularExpression(
+        pattern: #"\b(?:(?:asked\s+(?:me|us|them)|(?:asked|said)\s*(?:[:,]\s*)?(?=[“"]))\s*(?:[“"][^”"]{1,400}[”"]|[:,]\s*[^.!?]{1,240}\?)|"# +
+            #"(?:he|she|they|i)(?:['’](?:s|re|m)|\s+(?:was|were|is|are|am))\s+like\b[:,]?\s*"# +
+            #"(?:[“"][^”"]{1,400}[”"]|[^.!?]{1,240}\?(?:\s*(?:what|are|is|do|did|can|could|would)\b[^.!?]{0,180}\?)*))"#,
+        options: [.caseInsensitive]
+    )
+    private static let selfAnsweredPattern = try! NSRegularExpression(
+        pattern: #"\b(?:(?:is\s+(?:that|it)\s+not|isn['’]t\s+(?:that|it))\b[^.!?]{0,200}\?\s*(?:yeah|yes|no)\b[,.!\s]*|"# +
+            #"(?:could|can|should)\s+i\b[^.!?]{0,180}\?(?:\s*[^.!?]{1,60}[.!])?\s*(?:it['’]s\s+like,?\s+)?(?:no|yeah|yes)\b[,.!\s]*)"#,
+        options: [.caseInsensitive]
+    )
+    private static let closingQuestionPattern = try! NSRegularExpression(
+        pattern: #"^(?:(?:ok(?:ay)?|well|um|uh|so|and|now|yeah|then)[,.!\s]+)*(?:do you have )?any (?:more |other )?questions (?:for us|for me)[?!.\s]*$"#,
+        options: [.caseInsensitive]
+    )
     private static let selfDirectedRhetoricalPattern = try! NSRegularExpression(
-        pattern: "\\b(?:how do i|what do i|what now|what else (?:have we got|do we do|is there)|what (?:[a-z]+\\s+){0,2}do we|how would i)\\b[^.?!]*\\?",
+        pattern: #"\b(?:how do i|what do i|what now|what else (?:have we got|do we do|is there)|what (?:[a-z]+\s+){0,2}do we|how would i|(?:are we|do we)\b[^.?!]{0,40}\?\s*(?:is it|are we|do we))\b[^.?!]*\?"#,
         options: [.caseInsensitive]
     )
     private static let answeredLeadCheckPattern = try! NSRegularExpression(
@@ -89,16 +114,20 @@ public enum QuestionGate {
         pattern: "\\?",
         options: []
     )
+    private static let leadingFillers = #"^(?:(?:so|and|now|okay|ok|well|um|uh|yeah)[,.\s]+)*"#
     private static let leadingPromptPattern = try! NSRegularExpression(
-        pattern: "^(?:so[,\\s]+|and[,\\s]+|now[,\\s]+|okay[,\\s]+|ok[,\\s]+|well[,\\s]+|um[,\\s]+|uh[,\\s]+)*(?:tell me|explain|describe|walk me through|talk me through|talk about|give me|define|compare|name|list|share|elaborate)\\b",
+        pattern: leadingFillers + #"(?:tell me|explain|describe|walk me through|talk me through|talk about|give me|define|compare|name|list|share|elaborate)\b"#,
         options: [.caseInsensitive]
     )
     private static let leadingWhQuestionPattern = try! NSRegularExpression(
-        pattern: "^(?:so[,\\s]+|and[,\\s]+|now[,\\s]+|okay[,\\s]+|ok[,\\s]+|well[,\\s]+|um[,\\s]+|uh[,\\s]+)*(?:(?:what|which)(?:['’](?:s|d|re|ve)|\\s+(?:[a-z]+\\s+){0,2}(?:is|are|was|were|do|does|did|would|could|should|will|can|have|has|had|makes?|happens?|comes?|about|if))|how(?:['’](?:s|d|re)|\\s+(?:many|much|long|often|far|well|do|does|did|would|could|should|will|can|is|are|was|were|have|has|had|about|to))|(?:why|when|where|who|whom|whose)(?:['’](?:s|d|re|ve)|\\s+(?:is|are|was|were|do|does|did|would|could|should|will|can|have|has|had|owns?|handles?|manages?)))\\b",
+        pattern: leadingFillers + #"(?:(?:what|which)(?:['’](?:s|d|re|ve)|\s+(?:[a-z]+\s+){0,2}(?:is|are|was|were|do|does|did|would|could|should|will|can|have|has|had|"# +
+            #"makes?|happens?|comes?|about|if))|how(?:['’](?:s|d|re)|\s+(?:many|much|long|often|far|well|do|does|did|would|could|should|will|can|is|are|was|were|have|has|had|about|to))|"# +
+            #"(?:why|when|where|who|whom|whose)(?:['’](?:s|d|re|ve)|\s+(?:is|are|was|were|do|does|did|would|could|should|will|can|have|has|had|owns?|handles?|manages?)))\b"#,
         options: [.caseInsensitive]
     )
     private static let leadingAuxiliaryQuestionPattern = try! NSRegularExpression(
-        pattern: "^(?:so[,\\s]+|and[,\\s]+|now[,\\s]+|okay[,\\s]+|ok[,\\s]+|well[,\\s]+|um[,\\s]+|uh[,\\s]+)*(?:(?:have\\s+(?:you|we|they|i))|(?:(?:can|could|would|will|should|shall|do|does|did|is|are|was|were|has|had|may|might)\\s+(?:you|we|they|i|it|this|that|there|he|she|your|anyone|someone)))\\b",
+        pattern: leadingFillers + #"(?:(?:have\s+(?:you|we|they|i))|(?:(?:can|could|would|will|should|shall|do|does|did|is|are|was|were|has|had|may|might)"# +
+            #"\s+(?:you|we|they|i|it|this|that|there|he|she|your|anyone|someone)))\b"#,
         options: [.caseInsensitive]
     )
     private static let embeddedPattern = try! NSRegularExpression(
@@ -114,11 +143,31 @@ public enum QuestionGate {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, wordCount(trimmed) <= 20 else { return false }
         let range = NSRange(trimmed.startIndex..., in: trimmed)
-        return smallTalkGreetingPattern.firstMatch(in: trimmed, range: range) != nil
+        if smallTalkGreetingPattern.firstMatch(in: trimmed, range: range) != nil {
+            return true
+        }
+        guard wordCount(trimmed) <= 12,
+              let boundary = trimmed.lastIndex(where: { ".!".contains($0) }) else {
+            return false
+        }
+        let tail = trimmed[trimmed.index(after: boundary)...].trimmingCharacters(in: .whitespaces)
+        guard tail.lowercased().hasPrefix("how are you"),
+              smallTalkGreetingPattern.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)) != nil else {
+            return false
+        }
+        return !isLikelyQuestion(String(trimmed[..<boundary]))
+    }
+
+    internal static func isClosingQuestion(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return closingQuestionPattern.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
     }
 
     private static func stripRhetoricalPatterns(_ text: String) -> String {
         var cleaned = text
+        let rSelf = NSRange(cleaned.startIndex..., in: cleaned)
+        cleaned = selfAnsweredPattern.stringByReplacingMatches(in: cleaned, range: rSelf, withTemplate: " ")
         let r0 = NSRange(cleaned.startIndex..., in: cleaned)
         cleaned = answeredLeadCheckPattern.stringByReplacingMatches(in: cleaned, range: r0, withTemplate: "")
         let r1 = NSRange(cleaned.startIndex..., in: cleaned)
@@ -158,7 +207,7 @@ public enum QuestionGate {
             if let lastChar = tail[idx].last, ".!?".contains(lastChar) {
                 let snapped = tail[(idx + 1)...].joined(separator: " ")
                 if !snapped.isEmpty {
-                    return (snapped, true)
+                    return (snapped, false)
                 }
             }
         }
@@ -171,10 +220,16 @@ public enum QuestionGate {
         let opening = words.prefix(monologueOpeningWords).joined(separator: " ")
         let range = NSRange(opening.startIndex..., in: opening)
         return openingStrongPromptPattern.firstMatch(in: opening, range: range) != nil
+            || conversationalPromptPattern.firstMatch(in: opening, range: range) != nil
     }
 
     public static func isLikelyQuestion(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unquoted = reportedSpeechQuestionPattern.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: " "
+        )
+        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
         if trivialQuestionPattern.firstMatch(in: trimmed, range: fullRange) != nil {
@@ -217,6 +272,7 @@ public enum QuestionGate {
             }
         }
         return embeddedPattern.firstMatch(in: stripped, range: strippedRange) != nil
+            || conversationalPromptPattern.firstMatch(in: stripped, range: strippedRange) != nil
     }
 
     public static func shouldAutoAnswer(_ text: String, confidence: Float = 1.0) -> Bool {

@@ -52,7 +52,7 @@ extension AileronEngine {
     public func cancelAIResponse() {
         aiTask?.cancel()
         aiTask = nil
-        queuedAutoPrompt = nil
+        queuedAutoPrompts.removeAll()
         isStreamingAI = false
         streamingExchangeId = nil
     }
@@ -63,11 +63,55 @@ extension AileronEngine {
         isCapturedSpeech: Bool = false,
         triggeredAutomatically: Bool = false
     ) {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = AnswerPrompt(text: prompt, turnCount: currentSession.turns.count, speechEndedAt: nil)
+        startAnswer(
+            request,
+            usePendingScreenshot: usePendingScreenshot,
+            isCapturedSpeech: isCapturedSpeech,
+            triggeredAutomatically: triggeredAutomatically
+        )
+    }
+
+    internal func answerNextQuestionIfReady() {
+        guard !isStreamingAI, !queuedAutoPrompts.isEmpty else { return }
+        guard settings.autoAnswerQuestions else {
+            queuedAutoPrompts.removeAll()
+            return
+        }
+        startAnswer(
+            queuedAutoPrompts.removeFirst(),
+            usePendingScreenshot: false,
+            isCapturedSpeech: true,
+            triggeredAutomatically: true
+        )
+    }
+
+    private static func isNonTransientProviderError(_ error: Error) -> Bool {
+        if let clientError = error as? AIClientError {
+            return clientError.isNonTransient
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .secureConnectionFailed, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private func startAnswer(
+        _ prompt: AnswerPrompt,
+        usePendingScreenshot: Bool,
+        isCapturedSpeech: Bool,
+        triggeredAutomatically: Bool
+    ) {
+        let trimmed = prompt.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         if !triggeredAutomatically {
-            queuedAutoPrompt = nil
+            queuedAutoPrompts.removeAll()
         }
         aiTask?.cancel()
         bannerNotice = nil
@@ -90,11 +134,14 @@ extension AileronEngine {
             forCapturedSpeech: isCapturedSpeech,
             allowExpansion: allowExpansion
         )
+        let contextTurns = prompt.turnCount == currentSession.turns.count
+            ? currentSession.turns
+            : Array(currentSession.turns.prefix(prompt.turnCount))
         let messages = PromptComposer.composeMessages(
             userPrompt: trimmed,
             screenshotJPEG: screenshot?.jpegData,
             forCapturedSpeech: isCapturedSpeech,
-            recentTurns: currentSession.turns,
+            recentTurns: contextTurns,
             recentExchanges: currentSession.exchanges,
             speakerAliases: currentSession.speakerAliases
         )
@@ -123,56 +170,78 @@ extension AileronEngine {
         streamingExchangeId = exchangeId
         let startedAt = Date()
         let streamer = aiStreamHandler
+        let hint = provider == .ollama && config.enableThinking
+            ? "Try turning Thinking off in Models for faster, reliable live replies."
+            : "Try asking again or switching models in Models."
+        let emptyMessage = "\(config.model) returned an empty response. \(hint)"
 
         aiTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let stream = streamer(provider, requestConfig, apiKey, systemPrompt, messages)
-                for try await chunk in stream {
-                    if Task.isCancelled || self.streamingExchangeId != exchangeId { break }
-                    if let idx = self.currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
-                        self.currentSession.exchanges[idx].response += chunk
-                    }
-                }
-                if let idx = self.currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
-                    if !Task.isCancelled && self.currentSession.exchanges[idx].response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let hint = provider == .ollama && config.enableThinking
-                            ? "Try turning Thinking off in Models for faster, reliable live replies."
-                            : "Try asking again or switching models in Models."
-                        self.currentSession.exchanges[idx].response = "_Error: \(config.model) returned an empty response. \(hint)_"
-                        self.bannerNotice = EngineNotice(
-                            level: .warning,
-                            message: "\(config.model) returned an empty response. \(hint)"
-                        )
-                    }
-                    self.currentSession.exchanges[idx].latencyMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-                    self.currentSession.updatedAt = Date()
-                    self.persistExchangeIncrementally(self.currentSession.exchanges[idx])
-                }
+            guard let self, !Task.isCancelled, self.streamingExchangeId == exchangeId else { return }
+            let stream = streamer(provider, requestConfig, apiKey, systemPrompt, messages)
+            await self.consumeAnswer(
+                stream,
+                exchangeId: exchangeId,
+                startedAt: startedAt,
+                speechEndedAt: prompt.speechEndedAt,
+                emptyMessage: emptyMessage
+            )
+        }
+    }
 
-                guard !Task.isCancelled, self.streamingExchangeId == exchangeId else { return }
-                self.isStreamingAI = false
-                self.streamingExchangeId = nil
-
-                if let nextPrompt = self.queuedAutoPrompt {
-                    self.queuedAutoPrompt = nil
-                    self.ask(nextPrompt, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
+    private func consumeAnswer(
+        _ stream: AsyncThrowingStream<String, Error>,
+        exchangeId: UUID,
+        startedAt: Date,
+        speechEndedAt: Date?,
+        emptyMessage: String
+    ) async {
+        var waitingForText = true
+        var clearQueueOnFailure = false
+        do {
+            for try await chunk in stream {
+                guard !Task.isCancelled, streamingExchangeId == exchangeId else { return }
+                if let idx = currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
+                    currentSession.exchanges[idx].response += chunk
                 }
-            } catch {
-                guard self.streamingExchangeId == exchangeId else { return }
-                self.isStreamingAI = false
-                self.streamingExchangeId = nil
-                self.queuedAutoPrompt = nil
-                if let idx = self.currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
-                    if self.currentSession.exchanges[idx].response.isEmpty {
-                        self.currentSession.exchanges[idx].response = "_Error: \(error.localizedDescription)_"
-                    }
-                    self.persistExchangeIncrementally(self.currentSession.exchanges[idx])
+                if waitingForText && chunk.contains(where: { !$0.isWhitespace }) {
+                    waitingForText = false
+                    let firstTextAt = Date()
+                    let requestMs = Int(firstTextAt.timeIntervalSince(startedAt) * 1000)
+                    let speechMs = speechEndedAt.map { ", speechToFirstTextMs=\(Int(firstTextAt.timeIntervalSince($0) * 1000))" } ?? ""
+                    DiagnosticsLog.shared.record(category: "ai", message: "requestToFirstTextMs=\(requestMs)\(speechMs)")
                 }
-                let logDetail = (error as? AIClientError)?.safeLogSummary ?? "stream_error"
-                DiagnosticsLog.shared.record(category: "ai", message: "AI stream failed: \(logDetail)")
-                self.bannerNotice = EngineNotice(level: .error, message: error.localizedDescription)
             }
+            guard !Task.isCancelled, streamingExchangeId == exchangeId else { return }
+            if let idx = currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
+                if waitingForText {
+                    currentSession.exchanges[idx].response = "_Error: \(emptyMessage)_"
+                    bannerNotice = EngineNotice(level: .warning, message: emptyMessage)
+                }
+                currentSession.exchanges[idx].latencyMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                currentSession.updatedAt = Date()
+                persistExchangeIncrementally(currentSession.exchanges[idx])
+            }
+        } catch {
+            guard !Task.isCancelled, streamingExchangeId == exchangeId else { return }
+            clearQueueOnFailure = Self.isNonTransientProviderError(error)
+            if let idx = currentSession.exchanges.firstIndex(where: { $0.id == exchangeId }) {
+                if waitingForText {
+                    currentSession.exchanges[idx].response = "_Error: \(error.localizedDescription)_"
+                }
+                currentSession.updatedAt = Date()
+                persistExchangeIncrementally(currentSession.exchanges[idx])
+            }
+            let logDetail = (error as? AIClientError)?.safeLogSummary ?? "stream_error"
+            DiagnosticsLog.shared.record(category: "ai", message: "AI stream failed: \(logDetail)")
+            bannerNotice = EngineNotice(level: .error, message: error.localizedDescription)
+        }
+
+        isStreamingAI = false
+        streamingExchangeId = nil
+        if clearQueueOnFailure {
+            queuedAutoPrompts.removeAll()
+        } else {
+            answerNextQuestionIfReady()
         }
     }
 
@@ -182,27 +251,35 @@ extension AileronEngine {
             bannerNotice = EngineNotice(level: .warning, message: "Capture speech or ask a question before summarizing.")
             return
         }
-        isGeneratingSummary = true
+        let sessionID = currentSession.id
         let provider = settings.activeProvider
         let config = settings.config(for: provider)
         let apiKey = resolvedAPIKey(for: provider)
         let (system, user) = PromptComposer.composeSummaryPrompt(session: currentSession)
         let streamer = aiStreamHandler
 
-        Task {
+        summaryTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    summaryTask = nil
+                }
+            }
+            guard !Task.isCancelled, currentSession.id == sessionID else { return }
             var accumulated = ""
             do {
                 let stream = streamer(provider, config, apiKey, system, [AIChatMessage(role: .user, text: user)])
                 for try await chunk in stream {
+                    guard !Task.isCancelled, currentSession.id == sessionID else { return }
                     accumulated += chunk
                     currentSession.summary = accumulated
                 }
+                guard !Task.isCancelled, currentSession.id == sessionID else { return }
                 currentSession.updatedAt = Date()
                 persistSessionMetadataIncrementally()
             } catch {
+                guard !Task.isCancelled, currentSession.id == sessionID else { return }
                 bannerNotice = EngineNotice(level: .error, message: "Summary failed: \(error.localizedDescription)")
             }
-            isGeneratingSummary = false
         }
     }
 }

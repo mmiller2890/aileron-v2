@@ -2,16 +2,19 @@ import Foundation
 
 extension AileronEngine {
     public func startNewSession() {
-        cancelAIResponse()
         let hadContent = !currentSession.turns.isEmpty || !currentSession.exchanges.isEmpty
         if hadContent {
             persistSessionNow()
         }
+        switchSession(to: SessionRecord(title: Self.defaultSessionTitle(), profileId: settings.activeProfileId))
+    }
+
+    private func switchSession(to session: SessionRecord) {
+        cancelAIResponse()
+        summaryTask?.cancel()
+        summaryTask = nil
         openHardSplitTurnId = nil
-        currentSession = SessionRecord(
-            title: Self.defaultSessionTitle(),
-            profileId: settings.activeProfileId
-        )
+        currentSession = session
         livePartialText = ""
         livePartialSpeaker = nil
         pendingScreenshot = nil
@@ -22,8 +25,7 @@ extension AileronEngine {
             guard let database else { return }
             do {
                 if let loaded = try await database.loadSession(id: id) {
-                    cancelAIResponse()
-                    currentSession = loaded
+                    switchSession(to: loaded)
                 }
             } catch {
                 bannerNotice = EngineNotice(level: .error, message: error.localizedDescription)
@@ -37,10 +39,7 @@ extension AileronEngine {
             do {
                 try await database.deleteSession(id: id)
                 if currentSession.id == id {
-                    currentSession = SessionRecord(
-                        title: Self.defaultSessionTitle(),
-                        profileId: settings.activeProfileId
-                    )
+                    switchSession(to: SessionRecord(title: Self.defaultSessionTitle(), profileId: settings.activeProfileId))
                 }
                 await reloadSessionList()
             } catch {

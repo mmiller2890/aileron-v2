@@ -46,6 +46,17 @@ public enum AIClientError: LocalizedError {
             return "response_too_large"
         }
     }
+
+    public var isNonTransient: Bool {
+        switch self {
+        case .invalidBaseURL, .insecureEndpoint, .invalidModelName, .missingAPIKey:
+            return true
+        case .httpError(let code, _):
+            return (400..<500).contains(code) && code != 408 && code != 429
+        case .invalidResponse, .responseTooLarge:
+            return false
+        }
+    }
 }
 
 private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

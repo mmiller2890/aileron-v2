@@ -180,6 +180,7 @@ extension AileronEngine {
         var micTurnTotalVoiceFrames = 0
         var micTurnPeakRms: Float = 0
         var lastRemoteSpeechAt: Date?
+        var lastVoiceAt: Date?
 
         let (turnStream, turnContinuation) = AsyncStream.makeStream(of: CompletedTurnJob.self)
         transcriptionContinuation = turnContinuation
@@ -307,6 +308,9 @@ extension AileronEngine {
 
                     let prob = await speechEngine.vadProbability(samples512: frame)
                     let events = segmenter.process(samples16k: frame, neuralProbability: prob)
+                    if segmenter.lastFrameWasVoice {
+                        lastVoiceAt = Date()
+                    }
                     telemetry.isSpeechActive = segmenter.isInSpeech
                     if segmenter.isInSpeech || levels.rms > 0.008 {
                         lastRemoteSpeechAt = Date()
@@ -315,6 +319,7 @@ extension AileronEngine {
                     for event in events {
                         handleSegmentEvent(
                             event,
+                            speechEndedAt: lastVoiceAt,
                             liveTextBatch: &liveTextBatch,
                             liveSpeakerBatch: &liveSpeakerBatch
                         )
@@ -389,6 +394,7 @@ extension AileronEngine {
                                     pendingTranscriptionCount += 1
                                     isTranscribing = true
                                     transcriptionContinuation?.yield(CompletedTurnJob(
+                                        sessionID: currentSession.id,
                                         samples16k: samples,
                                         duration: duration,
                                         trailingSpeakerSamples: [],
@@ -413,7 +419,7 @@ extension AileronEngine {
                Date().timeIntervalSince(lastAudible) >= Double(settings.idleAutoStopMinutes * 60) {
                 let flushed = segmenter.flush()
                 for event in flushed {
-                    handleSegmentEvent(event, liveTextBatch: &liveTextBatch, liveSpeakerBatch: &liveSpeakerBatch)
+                    handleSegmentEvent(event, speechEndedAt: lastVoiceAt, liveTextBatch: &liveTextBatch, liveSpeakerBatch: &liveSpeakerBatch)
                 }
                 stopListening(reason: EngineNotice(
                     level: .warning,
@@ -425,7 +431,7 @@ extension AileronEngine {
 
         let tailEvents = segmenter.flush()
         for event in tailEvents {
-            handleSegmentEvent(event, liveTextBatch: &liveTextBatch, liveSpeakerBatch: &liveSpeakerBatch)
+            handleSegmentEvent(event, speechEndedAt: lastVoiceAt, liveTextBatch: &liveTextBatch, liveSpeakerBatch: &liveSpeakerBatch)
         }
         if isContextMicActive {
             for event in micContextSegmenter.flush() {
@@ -433,6 +439,7 @@ extension AileronEngine {
                     pendingTranscriptionCount += 1
                     isTranscribing = true
                     transcriptionContinuation?.yield(CompletedTurnJob(
+                        sessionID: currentSession.id,
                         samples16k: samples,
                         duration: duration,
                         trailingSpeakerSamples: [],
@@ -452,6 +459,7 @@ extension AileronEngine {
 
     private func handleSegmentEvent(
         _ event: SpeechSegmentEvent,
+        speechEndedAt: Date?,
         liveTextBatch: inout [Float],
         liveSpeakerBatch: inout [Float]
     ) {
@@ -512,6 +520,8 @@ extension AileronEngine {
                 _ = try? await engine.endLiveSpeakerTurn()
             }
             transcriptionContinuation?.yield(CompletedTurnJob(
+                sessionID: currentSession.id,
+                speechEndedAt: speechEndedAt,
                 samples16k: [],
                 duration: 0,
                 trailingSpeakerSamples: [],
@@ -529,6 +539,8 @@ extension AileronEngine {
             pendingTranscriptionCount += 1
             isTranscribing = true
             transcriptionContinuation?.yield(CompletedTurnJob(
+                sessionID: currentSession.id,
+                speechEndedAt: speechEndedAt,
                 samples16k: samples,
                 duration: duration,
                 trailingSpeakerSamples: trailingSpeakers,
@@ -539,14 +551,16 @@ extension AileronEngine {
     }
 
     private func processCompletedTurnJob(_ job: CompletedTurnJob) async {
-        if job.finalizeOnly {
-            finalizeOpenHardSplitTurn()
-            return
-        }
-
         defer {
-            pendingTranscriptionCount = max(0, pendingTranscriptionCount - 1)
-            isTranscribing = pendingTranscriptionCount > 0
+            if !job.finalizeOnly {
+                pendingTranscriptionCount = max(0, pendingTranscriptionCount - 1)
+                isTranscribing = pendingTranscriptionCount > 0
+            }
+        }
+        guard job.sessionID == currentSession.id, !Task.isCancelled else { return }
+        if job.finalizeOnly {
+            finalizeOpenHardSplitTurn(speechEndedAt: job.speechEndedAt)
+            return
         }
 
         var finalSpeaker: String?
@@ -567,6 +581,7 @@ extension AileronEngine {
                 noiseGateThreshold: settings.vad.noiseGateThreshold
             )
             let outcome = try await speechEngine.transcribe(samples16k: prepared)
+            guard job.sessionID == currentSession.id, !Task.isCancelled else { return }
             telemetry.lastRtfx = outcome.rtfx
             telemetry.lastTranscribeMs = Int(outcome.processingSeconds * 1000)
             commitTranscribedTurn(
@@ -575,15 +590,17 @@ extension AileronEngine {
                 duration: job.duration,
                 speaker: finalSpeaker,
                 source: job.source,
-                isHardSplit: job.isHardSplit
+                isHardSplit: job.isHardSplit,
+                speechEndedAt: job.speechEndedAt
             )
         } catch {
+            guard job.sessionID == currentSession.id, !Task.isCancelled else { return }
             DiagnosticsLog.shared.record(category: "speech", message: "Transcription failed: \(error.localizedDescription)")
             bannerNotice = EngineNotice(level: .error, message: "Transcription failed: \(error.localizedDescription)")
         }
     }
 
-    internal func finalizeOpenHardSplitTurn() {
+    internal func finalizeOpenHardSplitTurn(speechEndedAt: Date? = nil) {
         guard let openId = openHardSplitTurnId,
               let idx = currentSession.turns.lastIndex(where: { $0.id == openId && $0.source == .system }) else {
             openHardSplitTurnId = nil
@@ -591,7 +608,7 @@ extension AileronEngine {
         }
         openHardSplitTurnId = nil
         let completedTurn = currentSession.turns[idx]
-        triggerAutoAnswerIfEligible(turn: completedTurn)
+        triggerAutoAnswerIfEligible(turn: completedTurn, speechEndedAt: speechEndedAt)
     }
 
     internal func commitTranscribedTurn(
@@ -600,12 +617,13 @@ extension AileronEngine {
         duration: Double = 1.0,
         speaker: String? = nil,
         source: AudioSourceKind = .system,
-        isHardSplit: Bool = false
+        isHardSplit: Bool = false,
+        speechEndedAt: Date? = nil
     ) {
         let trimmedRaw = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRaw.isEmpty else {
             if source == .system && !isHardSplit {
-                finalizeOpenHardSplitTurn()
+                finalizeOpenHardSplitTurn(speechEndedAt: speechEndedAt)
             }
             return
         }
@@ -709,7 +727,7 @@ extension AileronEngine {
 
             openHardSplitTurnId = isHardSplit ? updatedTurn.id : nil
             if !isHardSplit {
-                triggerAutoAnswerIfEligible(turn: updatedTurn)
+                triggerAutoAnswerIfEligible(turn: updatedTurn, speechEndedAt: speechEndedAt)
             }
             return
         }
@@ -742,7 +760,7 @@ extension AileronEngine {
 
         openHardSplitTurnId = isHardSplit ? turn.id : nil
         if !isHardSplit {
-            triggerAutoAnswerIfEligible(turn: turn)
+            triggerAutoAnswerIfEligible(turn: turn, speechEndedAt: speechEndedAt)
         }
     }
 
@@ -765,6 +783,7 @@ extension AileronEngine {
     }
 
     internal func buildAutoAnswerPrompt(for turn: TranscriptTurn) -> String {
+        guard !QuestionGate.isClosingQuestion(turn.text) else { return turn.text }
         let words = QuestionGate.wordCount(turn.text)
         let lower = turn.text.lowercased()
         let startsWithContinuation = lower.hasPrefix("but ") || lower.hasPrefix("and ") || lower.hasPrefix("so ") || lower.hasPrefix("then ") || lower.hasPrefix("now ")
@@ -798,18 +817,21 @@ extension AileronEngine {
         return (leadIns.reversed() + [turn.text]).joined(separator: " ")
     }
 
-    private func triggerAutoAnswerIfEligible(turn: TranscriptTurn) {
+    private func triggerAutoAnswerIfEligible(turn: TranscriptTurn, speechEndedAt: Date?) {
         guard settings.autoAnswerQuestions,
               turn.source == .system,
               QuestionGate.shouldAutoAnswer(turn.text, confidence: turn.confidence) else {
             return
         }
-        let prompt = buildAutoAnswerPrompt(for: turn)
-        if isStreamingAI {
-            queuedAutoPrompt = prompt
-        } else {
-            ask(prompt, usePendingScreenshot: false, isCapturedSpeech: true, triggeredAutomatically: true)
+        queuedAutoPrompts.append(AnswerPrompt(
+            text: buildAutoAnswerPrompt(for: turn),
+            turnCount: currentSession.turns.count,
+            speechEndedAt: speechEndedAt
+        ))
+        if queuedAutoPrompts.count > Self.maxQueuedAutoPrompts {
+            queuedAutoPrompts.removeFirst(queuedAutoPrompts.count - Self.maxQueuedAutoPrompts)
         }
+        answerNextQuestionIfReady()
     }
 
     public func updateStreamingLatency(_ latency: StreamingLatencyPreset) {

@@ -137,6 +137,8 @@ If a permission is missing or revoked mid-session, Aileron surfaces an actionabl
 
 Need to troubleshoot audio routing, model loading, or shortcut registration? Open **Settings → Permissions & Diagnostics** to copy or export a **Diagnostic Report** containing app version, macOS build, audio devices, hotkey status, and timestamped engine events — **strictly excluding transcripts, prompts, AI replies, and API keys**.
 
+The report logs `requestToFirstTextMs` from request start to the first non-whitespace token (and `speechToFirstTextMs` from the last detected voice frame for live auto-answers), while the latency badge on completed cards measures full end-to-end request time.
+
 ### Connect Your AI Provider
 
 **100% Local with Ollama:**
@@ -213,11 +215,13 @@ aileron-v2/
 └── scripts/            # AppIcon.icns generator, Hardened Runtime bundler & .dmg/.zip release packager
 ```
 
-Run the core unit test suite (`41` tests covering concurrent SPSC ring buffering, anti-aliased resampling, 32 ms VAD gap separation, hard-split coalescing & discarded-tail finalization, short-question lead-in stitching, stale-session & typed-practice fresh-start prompt, `QuestionGate` opening-window/sentence-boundary/candidate-check/AV-check/small-talk precision, speaker-to-mic echo stripping, pinned intro prompt context, manual-only Elaborate gating & output-token ceilings, empty-stream guard, mic-in-context isolation, cloud-model detection, end-to-end capture-to-answer queueing, cancellation safety, Keychain caching, incremental SQLite + deferred FTS/WAL checkpoints, settings migration & recovery, endpoint/model security, prompt fencing, diagnostics redaction, and malformed streams):
+Run the core unit test suite (`51` tests covering audio processing, 32 ms VAD segmentation, hard-split coalescing, short-question lead-in stitching, bounded queueing & transient/non-transient error handling, cross-session task isolation, `QuestionGate` precision, speaker-to-mic echo stripping, transcript budget limits, TTFT telemetry, manual-only Elaborate gating & output ceilings, Keychain caching, incremental SQLite + FTS5/WAL checkpoints, security validation, and malformed streams):
 
 ```bash
 swift test
 ```
+
+For a fast offline reliability check, `swift test --filter LiveReliabilityTests` replays synthetic multi-turn conversations and simulated streams to verify queue bounds, provider error recovery, session isolation, transcript size budgets, and first-text timing without touching saved sessions or external APIs.
 
 <p align="center">
   <img src="assets/deco-divider.svg" alt="" width="760" />

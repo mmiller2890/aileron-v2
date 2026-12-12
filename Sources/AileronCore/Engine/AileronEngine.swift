@@ -38,7 +38,17 @@ public final class AileronEngine {
         [AIChatMessage]
     ) -> AsyncThrowingStream<String, Error>
 
+    public static let maxQueuedAutoPrompts = 2
+
+    internal struct AnswerPrompt: Sendable {
+        let text: String
+        let turnCount: Int
+        let speechEndedAt: Date?
+    }
+
     internal struct CompletedTurnJob: Sendable {
+        let sessionID: UUID
+        let speechEndedAt: Date?
         let samples16k: [Float]
         let duration: Double
         let trailingSpeakerSamples: [Float]
@@ -47,6 +57,8 @@ public final class AileronEngine {
         let finalizeOnly: Bool
 
         init(
+            sessionID: UUID,
+            speechEndedAt: Date? = nil,
             samples16k: [Float],
             duration: Double,
             trailingSpeakerSamples: [Float],
@@ -54,6 +66,8 @@ public final class AileronEngine {
             isHardSplit: Bool,
             finalizeOnly: Bool = false
         ) {
+            self.sessionID = sessionID
+            self.speechEndedAt = speechEndedAt
             self.samples16k = samples16k
             self.duration = duration
             self.trailingSpeakerSamples = trailingSpeakerSamples
@@ -89,7 +103,7 @@ public final class AileronEngine {
     public var pendingScreenshot: CapturedScreenshot?
     public var isRecordingMic: Bool = false
     public var isContextMicActive: Bool = false
-    public var isGeneratingSummary: Bool = false
+    public var isGeneratingSummary: Bool { summaryTask != nil }
     public var bannerNotice: EngineNotice?
 
     public let keychain: any SecretStore
@@ -109,7 +123,8 @@ public final class AileronEngine {
     internal var accumulatedMicSamples16k: [Float] = []
     internal var micPreprocessor = AudioPreprocessor()
     internal var aiTask: Task<Void, Never>?
-    internal var queuedAutoPrompt: String?
+    internal var summaryTask: Task<Void, Never>?
+    internal var queuedAutoPrompts: [AnswerPrompt] = []
     internal var cachedAPIKeys: [AIProviderKind: String] = [:]
     internal var loadedKeyProviders: Set<AIProviderKind> = []
     internal var saveTask: Task<Void, Never>?
