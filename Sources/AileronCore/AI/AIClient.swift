@@ -388,7 +388,7 @@ public enum AIClient {
             }
             var options: [String: Any] = ["temperature": config.temperature]
             if let maxTokens = config.maxOutputTokens, !config.enableThinking {
-                options["num_predict"] = maxTokens
+                options["num_predict"] = max(maxTokens, 1_800)
             }
             var payload: [String: Any] = [
                 "model": validModel,
